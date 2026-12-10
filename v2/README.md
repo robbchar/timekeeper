@@ -133,16 +133,23 @@ notice at login.
   `id -u` and `id -g`, then add this to `/etc/fstab`:
 
   ```
-  UUID=<windows-partition-uuid>  /mnt/windows  ntfs3  uid=1000,gid=1000,windows_names,nofail  0  0
+  UUID=<windows-partition-uuid>  /mnt/windows  ntfs3  uid=1000,gid=1000,windows_names,nofail,x-systemd.before=user@1000.service  0  0
   ```
+
+  `nofail` alone lets shutdown unmount the partition before push runs. `x-systemd.before=user@<your
+  uid>.service` keeps it mounted until your session has stopped. Use your own uid (from `id -u`) in
+  both places.
 
 - No Linux hibernation, including suspend-then-hibernate. A hibernated Linux keeps the partition
   mounted, and booting Windows meanwhile skips both hand-offs and risks the NTFS disk. Plain suspend
   is fine.
 - Run the same v2 version on both. A newer Windows copy is refused, never migrated.
 - Enter the Linear key once on each OS. It lives in that OS's keychain.
-- The tool expects v2's Linux binary to be named `timekeeper`. A package that renames it must update
-  `V2_PROCESS` in `handoff/src/host.rs`.
+- Start v2 at login with v2's own start-at-login setting. Don't add a Hyprland `exec-once` line or
+  another autostart: it could start v2 before the pull has finished.
+- The tool tells whether v2 is running by who has the database open, whatever the binary is called.
+  It also looks for a process named `timekeeper` as a backstop. A package that renames the binary
+  can update `V2_PROCESS` in `handoff/src/host.rs`.
 - Notices use `notify-send`.
 
 **Install** (until the Arch package in issue #82 ships it). From this folder:
@@ -159,8 +166,14 @@ systemctl --user enable timekeeper-handoff.service timekeeper-handoff-notify.ser
 Edit `handoff.env` to set your mount point and Windows user name. The first login after that pulls
 the Windows data.
 
+After the first reboot, check that push ran. This should show "Pushed the Linux copy to Windows.":
+
+```bash
+journalctl --user -u timekeeper-handoff -b -1
+```
+
 **Day to day.** Nothing to do. Quit v2 and shut down Linux: it pushes. Log in: it pulls. If
-something needs you, a notification waits after login until it's dealt with.
+something needs you, the notice is shown at each login until a pull or `keep` clears it.
 
 - `timekeeper-handoff status` shows the record, both copies, what a pull would do and any notice.
   It changes nothing.

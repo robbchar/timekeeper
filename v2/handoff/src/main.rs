@@ -5,7 +5,7 @@ mod host;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use timekeeper_core::BACKUP_TIME;
+use timekeeper_core::{BACKUP_TIME, DB_FILE};
 use timekeeper_handoff::{run, Command, Paths, IDENTIFIER};
 
 const USAGE: &str =
@@ -29,7 +29,8 @@ fn main() -> ExitCode {
         }
     };
     let stamp = chrono::Local::now().format(BACKUP_TIME).to_string();
-    match run(command, &paths, &host::System, &stamp) {
+    let host = host::System::new(&paths.linux_dir.join(DB_FILE));
+    match run(command, &paths, &host, &stamp) {
         Ok(output) => {
             println!("{output}");
             ExitCode::SUCCESS
@@ -44,7 +45,7 @@ fn main() -> ExitCode {
 fn resolve_paths(command: Command) -> Result<Paths, String> {
     let folder =
         |dir: Option<PathBuf>, what: &str| dir.ok_or(format!("Could not find the {what} folder."));
-    let windows_dir = match std::env::var_os("TK_HANDOFF_WINDOWS_DIR") {
+    let windows_dir = match std::env::var_os("TK_HANDOFF_WINDOWS_DIR").filter(|d| !d.is_empty()) {
         Some(dir) => PathBuf::from(dir),
         // Notify never reads the Windows folder.
         None if command == Command::Notify => PathBuf::new(),

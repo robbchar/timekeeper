@@ -15,6 +15,8 @@ const PUSH_WAIT: Duration = Duration::from_millis(250);
 const SHORT_PUSH: &str = "TimeKeeper was still running after 10 s, so this push may be short.";
 const WINDOWS: &str = "windows.db";
 const LINUX: &str = "linux.db";
+const NOTIFY_TRIES: u32 = 10;
+const NOTIFY_WAIT: Duration = Duration::from_secs(1);
 
 /// Runs `cmd`; returns the line(s) to log. Scratch files never outlive the run.
 pub fn run(cmd: Command, paths: &Paths, host: &dyn Host, stamp: &str) -> Result<String> {
@@ -53,17 +55,34 @@ fn short(fingerprint: &Fingerprint) -> String {
 /// Brings the Windows copy over when only Windows changed; otherwise leaves a notice.
 fn pull(paths: &Paths, host: &dyn Host, stamp: &str, scratch: &std::path::Path) -> Result<String> {
     if host.v2_running() {
-        return refuse("Quit TimeKeeper first.");
+        return refuse_v2_open(paths);
     }
-    let result = pull_steps(paths, stamp, scratch);
-    if let Err(e) = &result {
+    let result = pull_steps(paths, host, stamp, scratch);
+    match &result {
+        // A refusal already left its own notice.
+        Err(Error::Refused(_)) => {}
         // The login pull runs unattended, so a failure must leave a notice.
-        write_notice(&paths.state_dir, &Notice::Failed(e.to_string()).text()).ok();
+        Err(e) => {
+            write_notice(&paths.state_dir, &Notice::Failed(e.to_string()).text()).ok();
+        }
+        Ok(_) => {}
     }
     result
 }
 
-fn pull_steps(paths: &Paths, stamp: &str, scratch: &std::path::Path) -> Result<String> {
+/// Leaves the V2Open notice and refuses; the exit stays non-zero.
+fn refuse_v2_open<T>(paths: &Paths) -> Result<T> {
+    let text = Notice::V2Open.text();
+    write_notice(&paths.state_dir, &text).ok();
+    refuse(text)
+}
+
+fn pull_steps(
+    paths: &Paths,
+    host: &dyn Host,
+    stamp: &str,
+    scratch: &std::path::Path,
+) -> Result<String> {
     let note = |notice: Notice| -> Result<String> {
         let text = notice.text();
         write_notice(&paths.state_dir, &text)?;
@@ -90,6 +109,10 @@ fn pull_steps(paths: &Paths, stamp: &str, scratch: &std::path::Path) -> Result<S
             }
             if let Some(l) = &linux {
                 back_up(&l.path, &paths.backups_dir, stamp, Side::Linux)?;
+            }
+            // v2 may have started since the first check; it would write to the replaced file.
+            if host.v2_running() {
+                return refuse_v2_open(paths);
             }
             install(&w.path, &paths.linux_dir)?;
             write_record(&paths.state_dir, &w.state.fingerprint)?;
@@ -146,9 +169,19 @@ fn push_copy(paths: &Paths, scratch: &std::path::Path) -> Result<String> {
     if !allowed {
         return Ok("Windows changed since the last hand-off; nothing pushed.".into());
     }
-    install(&linux.path, &paths.windows_dir)?;
+    let had_it = windows
+        .as_ref()
+        .is_some_and(|w| w.state.fingerprint == linux.state.fingerprint);
+    if !had_it {
+        install(&linux.path, &paths.windows_dir)?;
+    }
     write_record(&paths.state_dir, &linux.state.fingerprint)?;
-    Ok("Pushed the Linux copy to Windows.".into())
+    Ok(if had_it {
+        "Windows already had this copy."
+    } else {
+        "Pushed the Linux copy to Windows."
+    }
+    .into())
 }
 
 /// Makes `side`'s copy win, after backing up the copy it replaces.
@@ -180,6 +213,10 @@ fn keep(
     };
     if let Some(loser) = &loser {
         back_up(&loser.path, &paths.backups_dir, stamp, replaced)?;
+    }
+    // Only the Linux copy can be opened by v2; check again right before replacing it.
+    if side == Side::Windows && host.v2_running() {
+        return refuse("Quit TimeKeeper first.");
     }
     install(&winner.path, target)?;
     write_record(&paths.state_dir, &winner.state.fingerprint)?;
@@ -235,7 +272,15 @@ fn status(paths: &Paths, scratch: &std::path::Path) -> Result<String> {
 fn notify(paths: &Paths, host: &dyn Host) -> Result<String> {
     match read_notice(&paths.state_dir)? {
         Some(text) => {
-            host.notify(TITLE, &text)?;
+            let mut tries = 1;
+            // The desktop's notification service may not be up yet.
+            while let Err(e) = host.notify(TITLE, &text) {
+                if tries == NOTIFY_TRIES {
+                    return Err(e.into());
+                }
+                tries += 1;
+                host.sleep(NOTIFY_WAIT);
+            }
             Ok(text)
         }
         None => Ok("No notice.".into()),
@@ -250,6 +295,7 @@ mod tests {
     use crate::{Command, Error, Host, Paths, Side};
     use chrono::{TimeZone, Utc};
     use std::cell::{Cell, RefCell};
+    use std::collections::VecDeque;
     use std::fs;
     use std::path::Path;
     use std::time::Duration;
@@ -261,6 +307,9 @@ mod tests {
         polls: Cell<u32>,
         sleeps: Cell<u32>,
         notified: RefCell<Vec<(String, String)>>,
+        script: RefCell<VecDeque<bool>>,
+        notify_failures: Cell<u32>,
+        notify_tries: Cell<u32>,
     }
 
     impl FakeHost {
@@ -270,6 +319,23 @@ mod tests {
                 polls: Cell::new(0),
                 sleeps: Cell::new(0),
                 notified: RefCell::new(Vec::new()),
+                script: RefCell::new(VecDeque::new()),
+                notify_failures: Cell::new(0),
+                notify_tries: Cell::new(0),
+            }
+        }
+        /// Answers the first polls from `answers`, then falls back to idle.
+        fn scripted(answers: &[bool]) -> Self {
+            FakeHost {
+                script: RefCell::new(answers.iter().copied().collect()),
+                ..Self::idle()
+            }
+        }
+        /// Fails the first `n` notify calls.
+        fn failing_notify(n: u32) -> Self {
+            FakeHost {
+                notify_failures: Cell::new(n),
+                ..Self::idle()
             }
         }
         fn running() -> Self {
@@ -293,6 +359,9 @@ mod tests {
     impl Host for FakeHost {
         fn v2_running(&self) -> bool {
             self.polls.set(self.polls.get() + 1);
+            if let Some(answer) = self.script.borrow_mut().pop_front() {
+                return answer;
+            }
             let left = self.running_polls.get();
             if left == 0 {
                 return false;
@@ -303,6 +372,10 @@ mod tests {
             true
         }
         fn notify(&self, title: &str, body: &str) -> std::io::Result<()> {
+            self.notify_tries.set(self.notify_tries.get() + 1);
+            if self.notify_tries.get() <= self.notify_failures.get() {
+                return Err(std::io::Error::other("no bus"));
+            }
             self.notified.borrow_mut().push((title.into(), body.into()));
             Ok(())
         }
@@ -377,6 +450,17 @@ mod tests {
             .count()
     }
 
+    /// The fingerprint of the one backup ending in `suffix`.
+    fn backup_fp(p: &Paths, suffix: &str) -> Fingerprint {
+        let found: Vec<_> = fs::read_dir(&p.backups_dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|path| path.to_string_lossy().ends_with(suffix))
+            .collect();
+        assert_eq!(found.len(), 1);
+        fingerprint(&found[0]).unwrap()
+    }
+
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(String::from).collect()
     }
@@ -389,7 +473,9 @@ mod tests {
     fn pull_takes_windows_copy_when_only_windows_changed() {
         let p = synced("take");
         edit(&p.windows_dir, None, "w");
+        write_notice(&p.state_dir, "old notice").unwrap();
         go(Command::Pull, &p).unwrap();
+        assert_eq!(read_notice(&p.state_dir).unwrap(), None);
         assert_eq!(setting(&p.linux_dir, "w"), Some("1".into()));
         assert_eq!(
             read_record(&p.state_dir).unwrap(),
@@ -401,8 +487,10 @@ mod tests {
     fn pull_backs_up_linux_copy_before_replacing_it() {
         let p = synced("backup");
         edit(&p.windows_dir, None, "w");
+        let replaced = fp_of(&p.linux_dir);
         go(Command::Pull, &p).unwrap();
         assert_eq!(backups_with_suffix(&p, "-linux.db"), 1);
+        assert_eq!(backup_fp(&p, "-linux.db"), replaced);
     }
 
     #[test]
@@ -531,6 +619,88 @@ mod tests {
     }
 
     #[test]
+    fn pull_refuses_and_leaves_a_notice_while_v2_runs() {
+        let p = synced("busy-notice");
+        edit(&p.windows_dir, None, "w");
+        let (l, w, rec) = (
+            fp_of(&p.linux_dir),
+            fp_of(&p.windows_dir),
+            read_record(&p.state_dir).unwrap(),
+        );
+        let r = run(Command::Pull, &p, &FakeHost::running(), "stamp");
+        assert!(matches!(r, Err(Error::Refused(_))));
+        assert_eq!(
+            read_notice(&p.state_dir).unwrap(),
+            Some(Notice::V2Open.text())
+        );
+        assert_eq!((fp_of(&p.linux_dir), fp_of(&p.windows_dir)), (l, w));
+        assert_eq!(read_record(&p.state_dir).unwrap(), rec);
+    }
+
+    #[test]
+    fn pull_stops_before_install_if_v2_starts() {
+        let p = synced("starts");
+        edit(&p.windows_dir, None, "w");
+        let (l, rec) = (fp_of(&p.linux_dir), read_record(&p.state_dir).unwrap());
+        let host = FakeHost::scripted(&[false, true]);
+        let r = run(Command::Pull, &p, &host, "stamp");
+        assert!(matches!(r, Err(Error::Refused(_))));
+        assert_eq!(fp_of(&p.linux_dir), l);
+        assert_eq!(read_record(&p.state_dir).unwrap(), rec);
+        assert_eq!(
+            read_notice(&p.state_dir).unwrap(),
+            Some(Notice::V2Open.text())
+        );
+    }
+
+    #[test]
+    fn keep_stops_before_install_if_v2_starts() {
+        let p = synced("keepstarts");
+        edit(&p.linux_dir, None, "l");
+        edit(&p.windows_dir, None, "w");
+        let l = fp_of(&p.linux_dir);
+        let host = FakeHost::scripted(&[false, true]);
+        let r = run(Command::Keep(Side::Windows), &p, &host, "stamp");
+        assert!(matches!(r, Err(Error::Refused(m)) if m == "Quit TimeKeeper first."));
+        assert_eq!(fp_of(&p.linux_dir), l);
+    }
+
+    #[test]
+    fn push_refuses_an_unreachable_windows_folder() {
+        let p = synced("unreach-push");
+        let mount = p.windows_dir.parent().unwrap().to_path_buf();
+        fs::remove_dir_all(&mount).unwrap();
+        let rec = read_record(&p.state_dir).unwrap();
+        edit(&p.linux_dir, None, "l");
+        assert!(go(Command::Push, &p).is_err());
+        assert!(!mount.exists());
+        assert_eq!(read_record(&p.state_dir).unwrap(), rec);
+    }
+
+    #[test]
+    fn push_skips_the_install_when_windows_already_has_the_copy() {
+        let p = synced("twice");
+        edit(&p.linux_dir, None, "l");
+        go(Command::Push, &p).unwrap();
+        let file = p.windows_dir.join(DB_FILE);
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        fs::remove_file(p.state_dir.join("record")).unwrap();
+        let out = go(Command::Push, &p).unwrap();
+        assert!(out.contains("Windows already had this copy."), "{out}");
+        assert_eq!(fs::metadata(&file).unwrap().modified().unwrap(), old);
+        assert_eq!(
+            read_record(&p.state_dir).unwrap(),
+            Some(fp_of(&p.linux_dir))
+        );
+    }
+
+    #[test]
     fn push_writes_the_linux_copy_and_records_it() {
         let p = synced("push");
         edit(&p.linux_dir, None, "l");
@@ -600,8 +770,10 @@ mod tests {
         edit(&p.linux_dir, None, "l");
         edit(&p.windows_dir, None, "w");
         write_notice(&p.state_dir, "conflict").unwrap();
+        let replaced = fp_of(&p.windows_dir);
         go(Command::Keep(Side::Linux), &p).unwrap();
         assert_eq!(backups_with_suffix(&p, "-windows.db"), 1);
+        assert_eq!(backup_fp(&p, "-windows.db"), replaced);
         assert_eq!(fp_of(&p.windows_dir), fp_of(&p.linux_dir));
         assert_eq!(read_notice(&p.state_dir).unwrap(), None);
     }
@@ -612,8 +784,10 @@ mod tests {
         edit(&p.linux_dir, None, "l");
         edit(&p.windows_dir, None, "w");
         let before_windows = fp_of(&p.windows_dir);
+        let replaced = fp_of(&p.linux_dir);
         go(Command::Keep(Side::Windows), &p).unwrap();
         assert_eq!(backups_with_suffix(&p, "-linux.db"), 1);
+        assert_eq!(backup_fp(&p, "-linux.db"), replaced);
         assert_eq!(fp_of(&p.linux_dir), before_windows);
     }
 
@@ -633,6 +807,35 @@ mod tests {
         assert_eq!(
             host.notified(),
             vec![("TimeKeeper hand-off".into(), Notice::WindowsStale.text())]
+        );
+        assert_eq!(
+            read_notice(&p.state_dir).unwrap(),
+            Some(Notice::WindowsStale.text())
+        );
+    }
+
+    #[test]
+    fn notify_retries_until_the_bus_is_up() {
+        let p = synced("notify-retry");
+        write_notice(&p.state_dir, &Notice::Conflict.text()).unwrap();
+        let host = FakeHost::failing_notify(3);
+        run(Command::Notify, &p, &host, "stamp").unwrap();
+        assert_eq!(host.notified().len(), 1);
+        assert_eq!(host.notify_tries.get(), 4);
+        assert_eq!(host.sleeps(), 3);
+    }
+
+    #[test]
+    fn notify_gives_up_after_ten_tries_and_keeps_the_notice() {
+        let p = synced("notify-giveup");
+        write_notice(&p.state_dir, &Notice::Conflict.text()).unwrap();
+        let host = FakeHost::failing_notify(u32::MAX);
+        assert!(run(Command::Notify, &p, &host, "stamp").is_err());
+        assert_eq!(host.notify_tries.get(), 10);
+        assert_eq!(host.sleeps(), 9);
+        assert_eq!(
+            read_notice(&p.state_dir).unwrap(),
+            Some(Notice::Conflict.text())
         );
     }
 

@@ -1,6 +1,6 @@
 //! The record of the last hand-off's fingerprint, and the notice shown after login.
 
-use crate::Result;
+use crate::{Error, Result};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -28,7 +28,12 @@ fn write(state_dir: &Path, name: &str, text: &str) -> Result<()> {
 
 /// The fingerprint both sides last agreed on; missing or unparseable is `None`.
 pub fn read_record(state_dir: &Path) -> Result<Option<Fingerprint>> {
-    Ok(read(state_dir, RECORD)?.and_then(|t| Fingerprint::from_hex(t.trim())))
+    match read(state_dir, RECORD) {
+        Ok(text) => Ok(text.and_then(|t| Fingerprint::from_hex(t.trim()))),
+        // Not UTF-8 is as garbled as invalid hex.
+        Err(Error::Io(e)) if e.kind() == ErrorKind::InvalidData => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 pub fn write_record(state_dir: &Path, fingerprint: &Fingerprint) -> Result<()> {
@@ -92,6 +97,14 @@ mod tests {
     fn garbled_record_is_none() {
         let base = scratch("badrec");
         fs::write(base.join("record"), "not hex").unwrap();
+        assert_eq!(read_record(&base).unwrap(), None);
+        fs::remove_dir_all(base).ok();
+    }
+
+    #[test]
+    fn non_utf8_record_is_none() {
+        let base = scratch("utf8rec");
+        fs::write(base.join("record"), [0xff, 0xfe, 0x00, 0x80]).unwrap();
         assert_eq!(read_record(&base).unwrap(), None);
         fs::remove_dir_all(base).ok();
     }

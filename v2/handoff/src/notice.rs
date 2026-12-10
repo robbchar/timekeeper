@@ -14,6 +14,7 @@ pub enum Notice {
     Unreadable(String),
     SchemaTooNew { found: i64, supported: i64 },
     Failed(String),
+    V2Open,
 }
 
 impl Notice {
@@ -26,6 +27,7 @@ impl Notice {
             Notice::Unreadable(e) => format!("Couldn't read the Windows copy ({e}), so nothing was copied."),
             Notice::SchemaTooNew { found, supported } => format!("Windows has data from a newer TimeKeeper (schema {found}; this build reads up to {supported}), so nothing was copied. Update TimeKeeper on Linux."),
             Notice::Failed(e) => format!("The hand-off at login failed: {e}. Run timekeeper-handoff status to see where things stand."),
+            Notice::V2Open => "TimeKeeper was open, so the Windows copy wasn't checked. Quit TimeKeeper, then run timekeeper-handoff pull.".into(),
         }
     }
 }

@@ -22,7 +22,7 @@ pub fn reachable(windows_dir: &Path) -> bool {
 /// Snapshots `dir`'s database (WAL included) into `scratch/name`; `None` if it has none.
 pub fn snapshot(dir: &Path, scratch: &Path, name: &str) -> Result<Option<Snapshot>> {
     let db = dir.join(DB_FILE);
-    if !db.exists() {
+    if !db.try_exists()? {
         return Ok(None);
     }
     fs::create_dir_all(scratch)?;

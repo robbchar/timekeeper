@@ -234,7 +234,11 @@ Rules the tool holds to:
 - **Push never overwrites a changed Windows copy.** If Windows differs from the record when push
   runs, push writes nothing, and the next login reports a conflict.
 - **Push waits for v2 to exit** (up to 10 s), so the snapshot has v2's last writes. On timeout it
-  pushes anyway and says the push may be short. Pull and `keep` refuse while v2 runs.
+  pushes anyway and says the push may be short. Pull and `keep` refuse while v2 runs, and check
+  again right before they replace the Linux copy. A refused pull leaves a notice.
+- **Running means holding the file.** The tool counts v2 as running if a process named `timekeeper`
+  exists, or if any other process has the Linux database or its `-wal` open (read from
+  `/proc/<pid>/fd`). The open-file check works whatever the binary is called.
 - **WAL leftovers.** A pull reads `timekeeper.db-wal` and `-shm` beside the Windows copy. A push
   removes them, so Windows v2 never replays an old WAL onto the new file.
 - **Atomic writes.** Every copy and file goes to a temp name, then a rename.
@@ -255,11 +259,14 @@ clears it. Everything is also in the journal.
 
 Two systemd user units, in `handoff/systemd/`:
 
-- `timekeeper-handoff.service` runs `pull` before `graphical-session.target`, and `push` when the
-  session stops. A failed pull leaves the unit active, so push still runs at shutdown.
-- `timekeeper-handoff-notify.service` runs `notify` after the first one and the desktop are up.
+- `timekeeper-handoff.service` runs `pull` before `graphical-session-pre.target`, so it finishes
+  before the graphical session starts and nothing in the session can open the database mid-pull.
+  It runs `push` when the session stops. A failed pull leaves the unit active, so push still runs at
+  shutdown. A pull that hangs is stopped after a minute, so it can't block the desktop.
+- `timekeeper-handoff-notify.service` runs `notify` after the first one and the desktop are up. It
+  retries for about 10 s while the notification service starts.
 
-v2's own XDG autostart starts after the graphical session, so it starts after the pull.
+v2 starts at login from its own setting, inside the graphical session, so it starts after the pull.
 
 ## Settings
 
