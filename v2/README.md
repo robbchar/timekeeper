@@ -136,9 +136,9 @@ notice at login.
   UUID=<windows-partition-uuid>  /mnt/windows  ntfs3  uid=1000,gid=1000,windows_names,nofail,x-systemd.before=user@1000.service  0  0
   ```
 
-  `nofail` alone lets shutdown unmount the partition before push runs. `x-systemd.before=user@<your
-  uid>.service` keeps it mounted until your session has stopped. Use your own uid (from `id -u`) in
-  both places.
+  `nofail` alone lets shutdown unmount the partition before push runs.
+  `x-systemd.before=user@<your uid>.service` keeps it mounted until your session has stopped. Use
+  your own uid (from `id -u`) in both places.
 
 - No Linux hibernation, including suspend-then-hibernate. A hibernated Linux keeps the partition
   mounted, and booting Windows meanwhile skips both hand-offs and risks the NTFS disk. Plain suspend
