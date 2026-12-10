@@ -1,0 +1,10 @@
+[package]
+name = "timekeeper-handoff"
+edition = "2021"
+version.workspace = true
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+dirs = "7.0.0"
+thiserror = "2.0.21"
+timekeeper-core = { version = "0.6.0", path = "../core" }

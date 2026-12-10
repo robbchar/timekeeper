@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "src-tauri"]
+members = ["core", "handoff", "src-tauri"]
 resolver = "2"
 
 # The app version. tauri.conf.json has none, so the installer takes this one too.
