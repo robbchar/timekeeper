@@ -12,6 +12,7 @@ use timekeeper_core::SCHEMA_VERSION;
 
 const PUSH_WAITS: u32 = 40;
 const PUSH_WAIT: Duration = Duration::from_millis(250);
+const SHORT_PUSH: &str = "TimeKeeper was still running after 10 s, so this push may be short.";
 const WINDOWS: &str = "windows.db";
 const LINUX: &str = "linux.db";
 
@@ -54,6 +55,15 @@ fn pull(paths: &Paths, host: &dyn Host, stamp: &str, scratch: &std::path::Path) 
     if host.v2_running() {
         return refuse("Quit TimeKeeper first.");
     }
+    let result = pull_steps(paths, stamp, scratch);
+    if let Err(e) = &result {
+        // The login pull runs unattended, so a failure must leave a notice.
+        write_notice(&paths.state_dir, &Notice::Failed(e.to_string()).text()).ok();
+    }
+    result
+}
+
+fn pull_steps(paths: &Paths, stamp: &str, scratch: &std::path::Path) -> Result<String> {
     let note = |notice: Notice| -> Result<String> {
         let text = notice.text();
         write_notice(&paths.state_dir, &text)?;
@@ -105,12 +115,21 @@ fn pull(paths: &Paths, host: &dyn Host, stamp: &str, scratch: &std::path::Path) 
 
 /// Writes the Linux copy to Windows unless Windows holds changes the record doesn't know.
 fn push(paths: &Paths, host: &dyn Host, scratch: &std::path::Path) -> Result<String> {
-    for _ in 0..PUSH_WAITS {
-        if !host.v2_running() {
-            break;
-        }
+    let mut waited = 0;
+    while waited < PUSH_WAITS && host.v2_running() {
         host.sleep(PUSH_WAIT);
+        waited += 1;
     }
+    let timed_out = waited == PUSH_WAITS && host.v2_running();
+    let mut out = push_copy(paths, scratch)?;
+    if timed_out {
+        out.push('\n');
+        out.push_str(SHORT_PUSH);
+    }
+    Ok(out)
+}
+
+fn push_copy(paths: &Paths, scratch: &std::path::Path) -> Result<String> {
     if !reachable(&paths.windows_dir) {
         return refuse(Notice::Unreachable(paths.windows_dir.clone()).text());
     }
@@ -187,13 +206,20 @@ fn status(paths: &Paths, scratch: &std::path::Path) -> Result<String> {
                 "nothing (Windows unreadable)".to_string(),
             ),
             Ok(w) => {
+                let newer = w.as_ref().map(|w| w.schema).filter(|&s| s > SCHEMA_VERSION);
                 let w = w.map(|w| w.state.fingerprint);
                 let action = decide_pull(
                     record.as_ref(),
                     linux.as_ref().map(|l| &l.state),
                     w.as_ref(),
                 );
-                (hex(w.as_ref(), "missing"), format!("{action:?}"))
+                let pull = match newer {
+                    Some(n) if action == PullAction::TakeWindows => {
+                        format!("nothing (Windows schema {n} is newer)")
+                    }
+                    _ => format!("{action:?}"),
+                };
+                (hex(w.as_ref(), "missing"), pull)
             }
         }
     };
@@ -231,7 +257,8 @@ mod tests {
     use timekeeper_core::{Store, DB_FILE, SCHEMA_VERSION};
 
     struct FakeHost {
-        running: bool,
+        running_polls: Cell<u32>,
+        polls: Cell<u32>,
         sleeps: Cell<u32>,
         notified: RefCell<Vec<(String, String)>>,
     }
@@ -239,14 +266,19 @@ mod tests {
     impl FakeHost {
         fn idle() -> Self {
             FakeHost {
-                running: false,
+                running_polls: Cell::new(0),
+                polls: Cell::new(0),
                 sleeps: Cell::new(0),
                 notified: RefCell::new(Vec::new()),
             }
         }
         fn running() -> Self {
+            Self::running_for(u32::MAX)
+        }
+        /// Reports v2 as running for the first `n` polls.
+        fn running_for(n: u32) -> Self {
             FakeHost {
-                running: true,
+                running_polls: Cell::new(n),
                 ..Self::idle()
             }
         }
@@ -260,7 +292,15 @@ mod tests {
 
     impl Host for FakeHost {
         fn v2_running(&self) -> bool {
-            self.running
+            self.polls.set(self.polls.get() + 1);
+            let left = self.running_polls.get();
+            if left == 0 {
+                return false;
+            }
+            if left != u32::MAX {
+                self.running_polls.set(left - 1);
+            }
+            true
         }
         fn notify(&self, title: &str, body: &str) -> std::io::Result<()> {
             self.notified.borrow_mut().push((title.into(), body.into()));
@@ -469,6 +509,21 @@ mod tests {
     }
 
     #[test]
+    fn pull_writes_a_notice_when_it_fails() {
+        let p = synced("fails");
+        edit(&p.windows_dir, None, "w");
+        fs::remove_dir_all(&p.backups_dir).unwrap();
+        fs::write(&p.backups_dir, b"a file, not a folder").unwrap();
+        let before = fp_of(&p.linux_dir);
+        assert!(go(Command::Pull, &p).is_err());
+        assert!(read_notice(&p.state_dir)
+            .unwrap()
+            .unwrap()
+            .starts_with("The hand-off at login failed:"));
+        assert_eq!(fp_of(&p.linux_dir), before);
+    }
+
+    #[test]
     fn pull_refuses_while_v2_runs() {
         let p = synced("busy");
         let r = run(Command::Pull, &p, &FakeHost::running(), "stamp");
@@ -479,12 +534,25 @@ mod tests {
     fn push_writes_the_linux_copy_and_records_it() {
         let p = synced("push");
         edit(&p.linux_dir, None, "l");
-        go(Command::Push, &p).unwrap();
+        let host = FakeHost::idle();
+        run(Command::Push, &p, &host, "stamp").unwrap();
+        assert_eq!(host.sleeps(), 0);
         assert_eq!(fp_of(&p.windows_dir), fp_of(&p.linux_dir));
         assert_eq!(
             read_record(&p.state_dir).unwrap(),
             Some(fp_of(&p.linux_dir))
         );
+    }
+
+    #[test]
+    fn push_proceeds_as_soon_as_v2_exits() {
+        let p = synced("exits");
+        edit(&p.linux_dir, None, "l");
+        let host = FakeHost::running_for(3);
+        let out = run(Command::Push, &p, &host, "stamp").unwrap();
+        assert_eq!(host.sleeps(), 3);
+        assert_eq!(fp_of(&p.windows_dir), fp_of(&p.linux_dir));
+        assert!(!out.contains("may be short"), "{out}");
     }
 
     #[test]
@@ -504,8 +572,9 @@ mod tests {
         let p = synced("wait");
         edit(&p.linux_dir, None, "l");
         let host = FakeHost::running();
-        run(Command::Push, &p, &host, "stamp").unwrap();
+        let out = run(Command::Push, &p, &host, "stamp").unwrap();
         assert_eq!(host.sleeps(), 40);
+        assert!(out.contains(SHORT_PUSH), "{out}");
         assert_eq!(fp_of(&p.windows_dir), fp_of(&p.linux_dir));
     }
 
@@ -596,6 +665,16 @@ mod tests {
         );
         assert_eq!(before, after);
         assert!(out.contains("Conflict"), "{out}");
+    }
+
+    #[test]
+    fn status_says_pull_would_refuse_a_newer_windows_schema() {
+        let p = synced("status-newer");
+        edit(&p.windows_dir, None, "w");
+        bump_schema(&p.windows_dir);
+        let out = go(Command::Status, &p).unwrap();
+        let line = format!("nothing (Windows schema {} is newer)", SCHEMA_VERSION + 1);
+        assert!(out.contains(&line), "{out}");
     }
 
     #[test]
