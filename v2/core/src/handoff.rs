@@ -16,7 +16,7 @@ impl Fingerprint {
     }
 
     pub fn from_hex(s: &str) -> Option<Fingerprint> {
-        if s.len() != 64 || !s.is_ascii() {
+        if s.len() != 64 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
             return None;
         }
         let mut bytes = [0u8; 32];
@@ -107,6 +107,58 @@ pub fn has_projects(db: &Path) -> Result<bool> {
     let conn = open_read_only(db)?;
     conn.query_row("SELECT EXISTS (SELECT 1 FROM projects)", [], |r| r.get(0))
         .map_err(Error::from)
+}
+
+/// The Linux copy as seen at pull time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyState {
+    pub fingerprint: Fingerprint,
+    pub has_projects: bool,
+}
+
+/// What a login pull should do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PullAction {
+    Nothing,
+    InSync,
+    TakeWindows,
+    WindowsMissing,
+    WindowsStale,
+    Conflict,
+}
+
+/// Decides the login pull from fingerprints alone; `record` is the last synced state.
+pub fn decide_pull(
+    record: Option<&Fingerprint>,
+    linux: Option<&CopyState>,
+    windows: Option<&Fingerprint>,
+) -> PullAction {
+    // With no record, an empty Linux copy holds nothing worth protecting.
+    let linux = linux
+        .filter(|l| record.is_some() || l.has_projects)
+        .map(|l| &l.fingerprint);
+    match (linux, windows) {
+        (Some(l), Some(w)) if l == w => PullAction::InSync,
+        (_, None) if record.is_some() => PullAction::WindowsMissing,
+        (_, None) => PullAction::Nothing,
+        (None, Some(_)) => PullAction::TakeWindows,
+        (Some(_), Some(_)) if record.is_none() => PullAction::Conflict,
+        (Some(_), Some(w)) if record == Some(w) => PullAction::WindowsStale,
+        (Some(l), Some(_)) if record == Some(l) => PullAction::TakeWindows,
+        (Some(_), Some(_)) => PullAction::Conflict,
+    }
+}
+
+/// Whether shutdown may overwrite the Windows copy with `snapshot`.
+pub fn may_push(
+    record: Option<&Fingerprint>,
+    windows: Option<&Fingerprint>,
+    snapshot: &Fingerprint,
+) -> bool {
+    match windows {
+        None => true,
+        Some(w) => w == snapshot || Some(w) == record,
+    }
 }
 
 #[cfg(test)]
@@ -214,6 +266,104 @@ mod tests {
         assert_eq!(Fingerprint::from_hex(&f.to_hex()[..10]), None);
         std::fs::remove_dir_all(dir).ok();
         Ok(())
+    }
+
+    #[test]
+    fn fingerprint_from_hex_rejects_signs_and_uppercase() {
+        let signed = format!("+{}", "a".repeat(63));
+        assert_eq!(Fingerprint::from_hex(&signed), None);
+        let upper = "AB".repeat(32);
+        assert_eq!(Fingerprint::from_hex(&upper), None);
+        assert!(Fingerprint::from_hex(&"ab".repeat(32)).is_some());
+    }
+
+    fn fp(b: u8) -> Fingerprint {
+        Fingerprint([b; 32])
+    }
+
+    fn lin(b: u8, has_projects: bool) -> CopyState {
+        CopyState {
+            fingerprint: fp(b),
+            has_projects,
+        }
+    }
+
+    #[test]
+    fn pull_rules() {
+        use PullAction::*;
+        let cases = [
+            (
+                "in_sync_when_both_copies_match",
+                decide_pull(Some(&fp(1)), Some(&lin(2, true)), Some(&fp(2))),
+                InSync,
+            ),
+            (
+                "nothing_on_first_run_with_only_a_linux_copy",
+                decide_pull(None, Some(&lin(1, true)), None),
+                Nothing,
+            ),
+            (
+                "takes_windows_on_first_run_with_only_a_windows_copy",
+                decide_pull(None, None, Some(&fp(1))),
+                TakeWindows,
+            ),
+            (
+                "takes_windows_on_first_run_when_linux_has_no_projects",
+                decide_pull(None, Some(&lin(1, false)), Some(&fp(2))),
+                TakeWindows,
+            ),
+            (
+                "conflict_on_first_run_with_two_different_copies",
+                decide_pull(None, Some(&lin(1, true)), Some(&fp(2))),
+                Conflict,
+            ),
+            (
+                "takes_windows_when_only_windows_changed",
+                decide_pull(Some(&fp(1)), Some(&lin(1, true)), Some(&fp(2))),
+                TakeWindows,
+            ),
+            (
+                "windows_stale_when_only_linux_changed",
+                decide_pull(Some(&fp(1)), Some(&lin(2, true)), Some(&fp(1))),
+                WindowsStale,
+            ),
+            (
+                "conflict_when_both_changed",
+                decide_pull(Some(&fp(1)), Some(&lin(2, true)), Some(&fp(3))),
+                Conflict,
+            ),
+            (
+                "windows_missing_after_a_push",
+                decide_pull(Some(&fp(1)), Some(&lin(1, true)), None),
+                WindowsMissing,
+            ),
+            (
+                "empty_linux_rule_is_first_run_only",
+                decide_pull(Some(&fp(1)), Some(&lin(2, false)), Some(&fp(1))),
+                WindowsStale,
+            ),
+        ];
+        for (name, got, want) in cases {
+            assert_eq!(got, want, "{name}");
+        }
+    }
+
+    #[test]
+    fn push_rules() {
+        assert!(may_push(Some(&fp(1)), None, &fp(2)), "windows absent");
+        assert!(
+            may_push(Some(&fp(1)), Some(&fp(1)), &fp(2)),
+            "unchanged since record"
+        );
+        assert!(may_push(None, Some(&fp(2)), &fp(2)), "already matches");
+        assert!(
+            !may_push(Some(&fp(1)), Some(&fp(3)), &fp(2)),
+            "windows changed"
+        );
+        assert!(
+            !may_push(None, Some(&fp(3)), &fp(2)),
+            "first run, different copy"
+        );
     }
 
     #[test]
