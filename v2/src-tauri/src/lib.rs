@@ -25,7 +25,7 @@ use timekeeper_core::idle::{
 };
 use timekeeper_core::{
     Entry, ImportReport, ManualTime, Project, Recovered, RoundingMode, Status, Store, Totals,
-    V1Data, WeekStart, PALETTE, ROUNDING_STEPS,
+    V1Data, WeekStart, BACKUP_TIME, DB_FILE, PALETTE, ROUNDING_STEPS,
 };
 
 /// Settings the UI is allowed to write.
@@ -36,12 +36,8 @@ const UI_SETTINGS: &[&str] = &[
     IDLE_MINUTES_SETTING,
 ];
 
-/// The v2 database's file name in the data dir.
-const DB_FILE: &str = "timekeeper.db";
 /// Release builds have no console, so panics and background failures go here, in the data dir.
 const LOG_FILE: &str = "panic.log";
-/// The local time in backup file names; milliseconds, so a quick second backup gets its own file.
-const BACKUP_TIME: &str = "%Y-%m-%d_%H%M%S%.3f";
 /// Daily automatic backups kept; older ones are deleted.
 const AUTO_BACKUPS_KEPT: usize = 30;
 /// How often the ticker checks for today's automatic backup.
