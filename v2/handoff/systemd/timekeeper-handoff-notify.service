@@ -1,0 +1,11 @@
+[Unit]
+Description=TimeKeeper: show hand-off notices
+After=graphical-session.target timekeeper-handoff.service
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=-timekeeper-handoff notify
+
+[Install]
+WantedBy=graphical-session.target

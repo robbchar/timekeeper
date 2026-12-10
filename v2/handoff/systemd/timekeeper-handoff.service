@@ -1,0 +1,17 @@
+[Unit]
+Description=TimeKeeper: hand data between Linux and Windows
+After=graphical-session-pre.target
+Before=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+EnvironmentFile=%h/.config/timekeeper/handoff.env
+# "-" keeps the unit active when pull fails, so push still runs at shutdown.
+ExecStart=-timekeeper-handoff pull
+ExecStop=timekeeper-handoff push
+TimeoutStopSec=60
+
+[Install]
+WantedBy=graphical-session-pre.target
