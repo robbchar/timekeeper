@@ -4394,6 +4394,7 @@ version = "0.6.0"
 dependencies = [
  "chrono",
  "dirs",
+ "rusqlite",
  "thiserror 2.0.21",
  "timekeeper-core",
 ]
