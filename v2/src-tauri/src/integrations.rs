@@ -139,6 +139,18 @@ pub fn remove_credential(
     vault.entry(&integration_user(project_id, kind)).delete()
 }
 
+/// Clears any credential left under this (project, kind), then runs `add`; a failed clear skips it.
+/// Entries outlive the database, so a reused project id must not inherit another's secret.
+pub fn add_with_fresh_credential<T>(
+    vault: &impl Vault,
+    project_id: i64,
+    kind: IntegrationKind,
+    add: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    remove_credential(vault, project_id, kind)?;
+    add()
+}
+
 /// Copies the old app-wide Linear key to each Linear project that has none, then deletes it.
 /// Any failure leaves the old key in place; the move is retried next launch. Returns the copies made.
 pub fn move_legacy_linear_key(
@@ -372,6 +384,25 @@ mod tests {
         assert_eq!(
             vault.read(&user(1, IntegrationKind::Github)).as_deref(),
             Some("b")
+        );
+    }
+
+    #[test]
+    fn adding_clears_a_stale_credential_and_leaves_others() {
+        let vault = FakeVault::default();
+        vault.put(&user(1, IntegrationKind::Linear), "stale");
+        vault.put(&user(1, IntegrationKind::Github), "b");
+        vault.put(&user(2, IntegrationKind::Linear), "c");
+        let added = add_with_fresh_credential(&vault, 1, IntegrationKind::Linear, || Ok(7));
+        assert_eq!(added, Ok(7));
+        assert_eq!(vault.read(&user(1, IntegrationKind::Linear)), None);
+        assert_eq!(
+            vault.read(&user(1, IntegrationKind::Github)).as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            vault.read(&user(2, IntegrationKind::Linear)).as_deref(),
+            Some("c")
         );
     }
 

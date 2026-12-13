@@ -364,16 +364,19 @@ fn set_project_archived(
         .map_err(err)
 }
 
-#[tauri::command]
+/// Starts the integration with no credential, whatever an earlier database left in the keychain.
+#[tauri::command(async)]
 fn add_integration(
     state: State<AppState>,
     project_id: i64,
     kind: IntegrationKind,
 ) -> Result<Integration, String> {
-    state
-        .lock_store()
-        .add_integration(project_id, kind)
-        .map_err(err)
+    integrations::add_with_fresh_credential(&state.vault, project_id, kind, || {
+        state
+            .lock_store()
+            .add_integration(project_id, kind)
+            .map_err(err)
+    })
 }
 
 #[tauri::command]
