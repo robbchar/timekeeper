@@ -1,5 +1,7 @@
 import { useEffect, useState } from "react";
-import { api, Connected, INTEGRATION_LABELS, IntegrationKind } from "../api";
+import { api, Connected, CREDENTIAL_NOUNS, INTEGRATION_LABELS, IntegrationKind } from "../api";
+
+const capitalize = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 
 interface Props {
   projectId: number;
@@ -13,7 +15,6 @@ interface Props {
 /** What Save or Test found: who the credential belongs to, or why it was refused. */
 type Outcome = { ok: true; connected: Connected } | { ok: false; message: string };
 
-const NOUN: Record<IntegrationKind, string> = { linear: "Key", github: "Token" };
 const INPUT_LABEL: Record<IntegrationKind, string> = {
   linear: "Linear API key",
   github: "GitHub token",
@@ -134,7 +135,7 @@ export function IntegrationCredential({ projectId, projectName, kind, ready, onE
   } else {
     body = (
       <div className="integration__secret">
-        <span>{`${NOUN[kind]} ••••${hint}`}</span>
+        <span>{`${capitalize(CREDENTIAL_NOUNS[kind])} ••••${hint}`}</span>
         <button
           type="button"
           aria-label={named("Test")}
@@ -181,6 +182,7 @@ export function IntegrationCredential({ projectId, projectName, kind, ready, onE
 function connectedText({ account, expires, warning }: Connected) {
   const parts = [`Connected as ${account}`];
   if (expires) parts[0] += ` · expires ${monthYear(expires)}`;
+  if (warning) parts[0] += ".";
   if (warning) parts.push(warning);
   return parts.join(" ");
 }

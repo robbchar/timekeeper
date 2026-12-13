@@ -271,7 +271,9 @@ Nothing is ever written to either.
   `integration-<projectId>-<kind>` (with a `-dev` suffix in debug builds, so `tauri dev` never
   touches the installed app's entries). They are never in SQLite, settings or backups, and never
   reach the webview: the UI gets only the last four characters, the account name, the expiry and a
-  warning. On other platforms nothing can be saved. After a database hand-off to another OS
+  warning. Entries outlive the database, so `add_integration` first deletes any entry left for that
+  (project, kind) (a failed delete aborts the add): a new integration never inherits a secret from
+  an earlier database that reused the project id. On other platforms nothing can be saved. After a database hand-off to another OS
   ([#127](https://github.com/robbchar/timekeeper/issues/127)), tokens are entered again there.
 - **Legacy Linear key.** Before integrations there was one app-wide Linear key (user
   `linear-api-key`). At startup, after migration 5, `move_legacy_linear_key` copies it to every
@@ -314,7 +316,8 @@ Nothing is ever written to either.
   error. The further back the day, the more issues have been updated since, so old days hit that
   cap sooner. A state change you make on an issue you neither own nor follow isn't found.
 - **GitHub** searches the project's `owner` (and `repos`, when listed) for pull requests updated
-  that day, then keeps those where your own events fall inside the day's `[start, end)`. Each PR is
+  since the day began (no upper bound: a PR opened later can hold a commit from the day), drops any
+  PR outside that owner or the listed repos, then keeps those where your own events fall inside the day's `[start, end)`. Each PR is
   _worked_ or _reviewed_, never both:
   - **Worked:** a commit you authored in the window (on anyone's PR), or a PR you authored that
     merged or got a comment or review reply from you in the window.

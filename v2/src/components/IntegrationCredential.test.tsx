@@ -79,7 +79,9 @@ describe("IntegrationCredential", () => {
 
     const status = await screen.findByRole("status");
     expect(status).toHaveTextContent("Connected as robb · expires Mar 2027");
-    expect(status).toHaveTextContent("Only public repos are visible.");
+    expect(status).toHaveTextContent(
+      "Connected as robb · expires Mar 2027. Only public repos are visible.",
+    );
   });
 
   it("shows a refused credential inline and keeps what was typed", async () => {

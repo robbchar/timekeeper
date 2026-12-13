@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { api, INTEGRATION_LABELS, Suggested } from "../api";
+
+/** Prefixes the integration's name unless the message already says it. */
+function noticeText({ source, message }: Suggested["notices"][number]) {
+  const label = INTEGRATION_LABELS[source];
+  return message.toLowerCase().includes(label.toLowerCase()) ? message : `${label}: ${message}`;
+}
 
 /** `addition` on new lines after `notes`, which are kept as typed. */
 export function appendLines(notes: string, addition: string) {
@@ -44,7 +50,7 @@ export function SuggestButton({ projectId, day, onSuggested, onError }: Props) {
     try {
       const found = await api.suggestNotes(projectId, day);
       if (!alive.current) return;
-      setNotice(found.notices.map((n) => n.message).join(" ") || null);
+      setNotice(found.notices.map(noticeText).join(" ") || null);
       if (found.lines.length === 0) {
         setState("empty");
         resetTimer.current = window.setTimeout(() => setState("idle"), 1500);

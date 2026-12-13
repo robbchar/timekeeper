@@ -33,6 +33,12 @@ export interface Integration {
   config: IntegrationConfig;
 }
 
+/** What each integration's credential is called. */
+export const CREDENTIAL_NOUNS: Record<IntegrationKind, string> = {
+  linear: "key",
+  github: "token",
+};
+
 export const INTEGRATION_LABELS: Record<IntegrationKind, string> = {
   linear: "Linear",
   github: "GitHub",

@@ -216,6 +216,14 @@ describe("IntegrationsSettings", () => {
   });
 
   describe("removing", () => {
+    it("names the credential for the kind", () => {
+      setup();
+      fireEvent.click(screen.getByRole("button", { name: "Remove Linear from Elevate" }));
+      expect(
+        screen.getByText("Remove Linear from Elevate? Its key is deleted too."),
+      ).toBeInTheDocument();
+    });
+
     it("asks first, then removes the integration", async () => {
       const { onChanged } = setup();
       fireEvent.click(screen.getByRole("button", { name: "Remove GitHub from Elevate" }));

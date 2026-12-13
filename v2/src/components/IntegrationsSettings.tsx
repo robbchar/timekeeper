@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   api,
+  CREDENTIAL_NOUNS,
   INTEGRATION_LABELS,
   Integration,
   IntegrationConfig,
@@ -157,7 +158,7 @@ function IntegrationRow({
     void onChanged();
   };
 
-  const question = `Remove ${label} from ${project.name}? Its token is deleted too.`;
+  const question = `Remove ${label} from ${project.name}? Its ${CREDENTIAL_NOUNS[kind]} is deleted too.`;
   const shown = config.shown;
   return (
     <div className="integration" role="group" aria-label={`${label} for ${project.name}`}>
@@ -185,7 +186,8 @@ function IntegrationRow({
       ) : (
         <>
           <ConfigField
-            label="Org"
+            label="Owner"
+            placeholder="Org or user"
             ariaLabel={`GitHub owner for ${project.name}`}
             width="14ch"
             value={shown.owner}

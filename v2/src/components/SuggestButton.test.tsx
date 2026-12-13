@@ -3,7 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api, Suggested } from "../api";
 import { appendLines, SuggestButton } from "./SuggestButton";
 
-vi.mock("../api", () => ({
+vi.mock("../api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../api")>()),
   api: { suggestNotes: vi.fn() },
 }));
 
@@ -106,9 +107,24 @@ describe("SuggestButton", () => {
     const { onSuggested, button } = renderButton();
     fireEvent.click(button);
     expect(await screen.findByRole("status")).toHaveTextContent(
-      "Some issues are missing. No GitHub token is saved.",
+      "Linear: Some issues are missing. No GitHub token is saved.",
     );
     expect(onSuggested).toHaveBeenCalledWith("access (LABS-1)");
+  });
+
+  it("names the source unless the message already does", async () => {
+    vi.mocked(api.suggestNotes).mockResolvedValue({
+      lines: [],
+      notices: [
+        { source: "linear", message: "Couldn't access the keyring." },
+        { source: "github", message: "GitHub had more activity than this." },
+      ],
+    });
+    const { button } = renderButton();
+    fireEvent.click(button);
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Linear: Couldn't access the keyring. GitHub had more activity than this.",
+    );
   });
 
   it("shows a notice even when nothing was found", async () => {
