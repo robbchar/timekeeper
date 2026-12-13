@@ -41,8 +41,6 @@ pub struct Ticket {
     pub prs: Vec<PrRef>,
 }
 
-// Constructed by the GitHub source in Task 5.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Worked,

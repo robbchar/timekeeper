@@ -2,6 +2,7 @@
 //! Everything about the data lives in the core crate; this file only adapts it.
 
 mod evidence;
+mod github;
 mod idle;
 mod keychain;
 mod linear;
