@@ -1,6 +1,7 @@
 //! Lines suggested for a day's notes, one group per source the project has turned on.
 //! Linear is the only source so far; each source adds its own group here.
 
+use crate::evidence;
 use crate::keychain::SecretStore;
 use crate::linear::{self, ActivityQuery, LinearApi};
 use chrono::{DateTime, Utc};
@@ -41,10 +42,10 @@ pub async fn suggest(
             end,
             team_key,
         };
-        let found = linear::suggest(secrets, linear_api, &query).await?;
+        let found = linear::fetch(secrets, linear_api, &query).await?;
         suggestions.push(Suggestion {
             source: Source::Linear,
-            lines: found.lines,
+            lines: evidence::notes_lines(&found.tickets, &[]),
             notice: found.notice,
         });
     }

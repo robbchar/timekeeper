@@ -1,6 +1,4 @@
 //! Evidence from several integrations merged into one set of note lines.
-// Tasks 4-5 wire Linear and GitHub into this; nothing calls it yet.
-#![allow(dead_code)]
 
 /// A GitHub pull request, identified by where it lives.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -11,6 +9,13 @@ pub struct PrRef {
 }
 
 impl PrRef {
+    /// Same PR; GitHub names are case-insensitive, so linked URLs may differ in case.
+    fn same_pr(&self, other: &PrRef) -> bool {
+        self.number == other.number
+            && self.owner.eq_ignore_ascii_case(&other.owner)
+            && self.repo.eq_ignore_ascii_case(&other.repo)
+    }
+
     /// `https://github.com/<owner>/<repo>/pull/<n>[/…]`; other URLs aren't PRs.
     pub fn from_url(url: &str) -> Option<PrRef> {
         let path = url.strip_prefix("https://github.com/")?;
@@ -36,6 +41,8 @@ pub struct Ticket {
     pub prs: Vec<PrRef>,
 }
 
+// Constructed by the GitHub source in Task 5.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
     Worked,
@@ -93,7 +100,9 @@ pub fn notes_lines(tickets: &[Ticket], prs: &[PrActivity]) -> Vec<String> {
 
     let folded = |a: &PrActivity| {
         tickets.iter().any(|t| {
-            t.prs.contains(&a.pr) || mentions(&a.head_branch, &t.key) || mentions(&a.title, &t.key)
+            t.prs.iter().any(|p| p.same_pr(&a.pr))
+                || mentions(&a.head_branch, &t.key)
+                || mentions(&a.title, &t.key)
         })
     };
     let mut worked: Vec<&PrRef> = Vec::new();
@@ -290,6 +299,49 @@ mod tests {
     fn a_key_linear_did_not_report_stays_a_pr() {
         assert_eq!(
             notes_lines(&[], &[worked("web", 5, "GRE-999 x", "main")]),
+            vec!["(PR 5)"]
+        );
+    }
+
+    #[test]
+    fn linked_prs_match_owner_and_repo_ignoring_case() {
+        let linked = PrRef {
+            owner: "RobbChar".into(),
+            repo: "TimeKeeper".into(),
+            number: 9,
+        };
+        let on_github = |number| PrActivity {
+            pr: PrRef {
+                owner: "robbchar".into(),
+                repo: "timekeeper".into(),
+                number,
+            },
+            title: "x".into(),
+            head_branch: "main".into(),
+            role: Role::Worked,
+        };
+        let t = Ticket {
+            key: "GRE-1".into(),
+            group: Some("T".into()),
+            prs: vec![linked],
+        };
+        assert_eq!(
+            notes_lines(std::slice::from_ref(&t), &[on_github(9)]),
+            vec!["T (GRE-1)"]
+        );
+        assert_eq!(
+            notes_lines(&[t], &[on_github(10)]),
+            vec!["T (GRE-1)", "(PR 10)"]
+        );
+    }
+
+    #[test]
+    fn one_pr_worked_and_reviewed_is_listed_once() {
+        assert_eq!(
+            notes_lines(
+                &[],
+                &[worked("web", 5, "a", "b"), reviewed("web", 5, "a", "b")]
+            ),
             vec!["(PR 5)"]
         );
     }

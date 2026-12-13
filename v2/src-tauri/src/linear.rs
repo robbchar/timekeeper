@@ -1,6 +1,7 @@
 //! Linear's GraphQL API. Only this module makes network calls, and only to `ENDPOINT`.
 //! The key reaches Linear and the keychain; the UI only ever gets its last four characters.
 
+use crate::evidence::{PrRef, Ticket};
 use crate::keychain::SecretStore;
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::Serialize;
@@ -76,33 +77,23 @@ pub struct IssueActivity {
     /// States the viewer moved the issue to, in order.
     pub moved_to: Vec<String>,
     pub commented: bool,
-    /// Linked GitHub PRs updated that day, e.g. `timekeeper#104`.
-    pub prs: Vec<String>,
+    /// Linked GitHub PRs updated that day.
+    pub prs: Vec<PrRef>,
     /// The issue's first label, which names its group in the notes.
     pub label: Option<String>,
     /// The Linear project, the group name for unlabelled issues.
     pub project: Option<String>,
 }
 
-/// One line per group, `product access isolation (LABS-778, LABS-864)`, in first-seen order.
-/// Issues with no label or project end up on a last line of bare keys.
-pub fn notes_lines(issues: &[IssueActivity]) -> Vec<String> {
-    let mut groups: Vec<(Option<&str>, Vec<&str>)> = Vec::new();
-    for issue in issues {
-        let name = issue.label.as_deref().or(issue.project.as_deref());
-        match groups.iter_mut().find(|(n, _)| *n == name) {
-            Some((_, keys)) => keys.push(&issue.identifier),
-            None => groups.push((name, vec![&issue.identifier])),
+impl IssueActivity {
+    /// The issue as evidence, grouped by its label, else its project.
+    pub fn ticket(&self) -> Ticket {
+        Ticket {
+            key: self.identifier.clone(),
+            group: self.label.clone().or_else(|| self.project.clone()),
+            prs: self.prs.clone(),
         }
     }
-    groups.sort_by_key(|(name, _)| name.is_none());
-    groups
-        .iter()
-        .map(|(name, keys)| match name {
-            Some(name) => format!("{name} ({})", keys.join(", ")),
-            None => format!("({})", keys.join(", ")),
-        })
-        .collect()
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -346,7 +337,7 @@ fn parse_activity(
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|a| pr_label(a["url"].as_str()?))
+                .filter_map(|a| PrRef::from_url(a["url"].as_str()?))
                 .collect(),
             label: node["labels"]["nodes"][0]["name"]
                 .as_str()
@@ -376,18 +367,6 @@ fn parse_activity(
         issues: found,
         next,
     })
-}
-
-/// `repo#123` for a GitHub pull request URL; other attachments aren't PRs.
-fn pr_label(url: &str) -> Option<String> {
-    let path = url.strip_prefix("https://github.com/")?;
-    let segments: Vec<&str> = path.split('/').collect();
-    match segments.as_slice() {
-        [_owner, repo, "pull", number, ..] if number.parse::<u64>().is_ok() => {
-            Some(format!("{repo}#{number}"))
-        }
-        _ => None,
-    }
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -432,18 +411,18 @@ pub async fn save_key(
 }
 
 #[derive(Debug, PartialEq)]
-pub struct Lines {
-    pub lines: Vec<String>,
-    /// For the user, not the notes: why the lines may be incomplete.
+pub struct LinearFound {
+    pub tickets: Vec<Ticket>,
+    /// For the user, not the notes: why the tickets may be incomplete.
     pub notice: Option<String>,
 }
 
-/// One line per label or project the saved key's user worked in during `query`'s span, for the notes.
-pub async fn suggest(
+/// The issues the saved key's user worked on during `query`'s span, as tickets.
+pub async fn fetch(
     secrets: &impl SecretStore,
     api: &impl LinearApi,
     query: &ActivityQuery,
-) -> Result<Lines, String> {
+) -> Result<LinearFound, String> {
     let key = secrets.get()?.ok_or(NO_KEY)?;
     let activity = api.activity(&key, query).await.map_err(|e| e.to_string())?;
     let notice = activity.truncated.then(|| {
@@ -454,8 +433,8 @@ pub async fn suggest(
         }
         .to_owned()
     });
-    Ok(Lines {
-        lines: notes_lines(&activity.issues),
+    Ok(LinearFound {
+        tickets: activity.issues.iter().map(IssueActivity::ticket).collect(),
         notice,
     })
 }
@@ -835,40 +814,6 @@ mod tests {
         assert!(api.asked.lock().unwrap().is_empty());
     }
 
-    fn worked(id: &str, label: Option<&str>, project: Option<&str>) -> IssueActivity {
-        IssueActivity {
-            identifier: id.into(),
-            commented: true,
-            label: label.map(Into::into),
-            project: project.map(Into::into),
-            ..IssueActivity::default()
-        }
-    }
-
-    #[test]
-    fn lines_group_keys_by_label_then_project_then_bare() {
-        let isolation = Some("product access isolation");
-        let issues = [
-            worked("LABS-778", isolation, Some("Elevate")),
-            worked("LABS-1", None, None),
-            worked("LABS-1053", None, Some("Insights")),
-            worked("LABS-864", isolation, None),
-        ];
-        assert_eq!(
-            notes_lines(&issues),
-            [
-                "product access isolation (LABS-778, LABS-864)",
-                "Insights (LABS-1053)",
-                "(LABS-1)",
-            ]
-        );
-    }
-
-    #[test]
-    fn lines_are_empty_without_issues() {
-        assert_eq!(notes_lines(&[]), Vec::<String>::new());
-    }
-
     #[test]
     fn parse_activity_keeps_my_state_changes_inside_the_day() {
         let history = json!({ "history": { "nodes": [
@@ -929,7 +874,14 @@ mod tests {
         });
         let issues = parse(vec![issue_node(extra)]);
         assert!(issues[0].commented);
-        assert_eq!(issues[0].prs, ["timekeeper#104"]);
+        assert_eq!(
+            issues[0].prs,
+            [PrRef {
+                owner: "robbchar".into(),
+                repo: "timekeeper".into(),
+                number: 104
+            }]
+        );
     }
 
     #[test]
@@ -970,7 +922,14 @@ mod tests {
         let issues = parse(vec![issue_node(followed), issue_node(mine)]);
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].identifier, "LABS-2");
-        assert_eq!(issues[0].prs, ["app#12"]);
+        assert_eq!(
+            issues[0].prs,
+            [PrRef {
+                owner: "o".into(),
+                repo: "app".into(),
+                number: 12
+            }]
+        );
     }
 
     #[test]
@@ -998,21 +957,6 @@ mod tests {
             parse_activity(200, r#"{"data":{"issues":null}}"#, &day()).err(),
             Some(LinearError::Unexpected(200))
         );
-    }
-
-    #[test]
-    fn pr_label_only_for_github_pull_requests() {
-        assert_eq!(
-            pr_label("https://github.com/robbchar/timekeeper/pull/104").as_deref(),
-            Some("timekeeper#104")
-        );
-        assert_eq!(
-            pr_label("https://github.com/o/r/pull/7/files").as_deref(),
-            Some("r#7")
-        );
-        assert_eq!(pr_label("https://github.com/o/r/issues/7"), None);
-        assert_eq!(pr_label("https://github.com/o/r/pull/new"), None);
-        assert_eq!(pr_label("https://gitlab.com/o/r/-/merge_requests/7"), None);
     }
 
     #[test]
@@ -1180,12 +1124,19 @@ mod tests {
     }
 
     #[test]
-    fn suggest_turns_activity_into_lines() {
+    fn fetch_turns_activity_into_tickets() {
         let secrets = FakeKeychain::default();
         secrets.set("lin_api_saved").unwrap();
         let issue = IssueActivity {
             identifier: "LABS-1".into(),
             commented: true,
+            label: Some("access".into()),
+            project: Some("Elevate".into()),
+            prs: vec![PrRef {
+                owner: "o".into(),
+                repo: "r".into(),
+                number: 7,
+            }],
             ..IssueActivity::default()
         };
         let api = FakeLinear::with_activity(Ok(Activity {
@@ -1193,9 +1144,17 @@ mod tests {
             truncated: true,
         }));
         assert_eq!(
-            block_on(suggest(&secrets, &api, &day())),
-            Ok(Lines {
-                lines: vec!["(LABS-1)".into()],
+            block_on(fetch(&secrets, &api, &day())),
+            Ok(LinearFound {
+                tickets: vec![Ticket {
+                    key: "LABS-1".into(),
+                    group: Some("access".into()),
+                    prs: vec![PrRef {
+                        owner: "o".into(),
+                        repo: "r".into(),
+                        number: 7,
+                    }],
+                }],
                 notice: Some(
                     "Linear had more activity than this. Set a team key in Settings to narrow it."
                         .into()
@@ -1206,7 +1165,7 @@ mod tests {
     }
 
     #[test]
-    fn suggest_keeps_the_truncation_notice_out_of_the_lines() {
+    fn fetch_keeps_the_truncation_notice_apart_from_the_tickets() {
         let secrets = FakeKeychain::default();
         secrets.set("k").unwrap();
         let api = FakeLinear::with_activity(Ok(Activity {
@@ -1218,31 +1177,31 @@ mod tests {
             ..day()
         };
         assert_eq!(
-            block_on(suggest(&secrets, &api, &query)),
-            Ok(Lines {
-                lines: vec![],
+            block_on(fetch(&secrets, &api, &query)),
+            Ok(LinearFound {
+                tickets: vec![],
                 notice: Some("Linear had more activity than this; some issues are missing.".into()),
             })
         );
         let complete = FakeLinear::with_activity(Ok(Activity::default()));
         assert_eq!(
-            block_on(suggest(&secrets, &complete, &query)).map(|l| l.notice),
+            block_on(fetch(&secrets, &complete, &query)).map(|f| f.notice),
             Ok(None)
         );
     }
 
     #[test]
-    fn suggest_without_a_key_asks_nothing() {
+    fn fetch_without_a_key_asks_nothing() {
         let api = FakeLinear::with_activity(Ok(Activity::default()));
         assert_eq!(
-            block_on(suggest(&FakeKeychain::default(), &api, &day())),
+            block_on(fetch(&FakeKeychain::default(), &api, &day())),
             Err("No Linear API key is saved.".into())
         );
         assert!(api.asked.lock().unwrap().is_empty());
     }
 
     #[test]
-    fn suggest_reports_linear_errors_for_the_ui() {
+    fn fetch_reports_linear_errors_for_the_ui() {
         let secrets = FakeKeychain::default();
         secrets.set("k").unwrap();
         for e in [
@@ -1250,10 +1209,7 @@ mod tests {
             LinearError::Offline("dns error".into()),
         ] {
             let api = FakeLinear::with_activity(Err(e.clone()));
-            assert_eq!(
-                block_on(suggest(&secrets, &api, &day())),
-                Err(e.to_string())
-            );
+            assert_eq!(block_on(fetch(&secrets, &api, &day())), Err(e.to_string()));
         }
     }
 
