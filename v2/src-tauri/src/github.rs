@@ -3,7 +3,7 @@
 
 use crate::evidence::{PrActivity, PrRef, Role};
 use crate::keychain::SecretStore;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use reqwest::header::HeaderMap;
 use serde_json::{json, Value};
 use std::future::Future;
@@ -350,16 +350,23 @@ fn parse_check(reply: &Reply, owner: &str, repos: &[String]) -> Result<Check, Gi
     })
 }
 
+/// GitHub writes `2027-01-15 00:00:00 UTC`; the UI wants RFC 3339. Unparseable becomes `None`.
+fn expiry_rfc3339(raw: &str) -> Option<String> {
+    let naive = NaiveDateTime::parse_from_str(raw.trim(), "%Y-%m-%d %H:%M:%S UTC").ok()?;
+    Some(naive.and_utc().to_rfc3339_opts(SecondsFormat::Secs, true))
+}
+
 fn parse_verify(reply: &Reply, owner: &str, repos: &[String]) -> Result<Verified, GitHubError> {
     let check = parse_check(reply, owner, repos)?;
     Ok(Verified {
         login: check.login,
-        expires: reply.header(EXPIRES_HEADER).map(str::to_owned),
+        expires: reply.header(EXPIRES_HEADER).and_then(expiry_rfc3339),
         warning: (!check.private_visible).then(|| no_private(owner)),
     })
 }
 
-/// PRs touched by `who` in the window's owner or repos: updated since `start`, opened before `end`.
+/// PRs touched by `who` in the window's owner or repos, updated since `start`.
+/// No creation bound: a PR opened after the window can hold a commit from inside it.
 fn search_string(query: &PrQuery, scope: Scope, who: &str) -> String {
     let at = |t: &DateTime<Utc>| t.to_rfc3339_opts(SecondsFormat::Secs, true);
     // With `type: ISSUE`, repeated `repo:` qualifiers are ORed.
@@ -377,11 +384,7 @@ fn search_string(query: &PrQuery, scope: Scope, who: &str) -> String {
             .collect();
         repos.join(" ")
     };
-    format!(
-        "is:pr {who} {place} updated:>={} created:<{}",
-        at(&query.start),
-        at(&query.end)
-    )
+    format!("is:pr {who} {place} updated:>={}", at(&query.start))
 }
 
 // Search filters on update time only; `role` confirms the viewer's own events from these.
@@ -464,9 +467,19 @@ fn parse_search(reply: &Reply, login: &str, query: &PrQuery) -> Result<SearchPag
         return Err(GitHubError::Unexpected(reply.status));
     };
     let str_of = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    // Defense in depth: never surface another owner's or an unlisted repo's PR.
+    let wanted = |owner: &str, repo: &str| {
+        owner.eq_ignore_ascii_case(&query.owner)
+            && (query.repos.is_empty() || query.repos.iter().any(|r| r.eq_ignore_ascii_case(repo)))
+    };
     let prs = nodes
         .iter()
         .filter_map(|node| {
+            let owner = node["repository"]["owner"]["login"].as_str()?;
+            let repo = node["repository"]["name"].as_str()?;
+            if !wanted(owner, repo) {
+                return None;
+            }
             Some(PrActivity {
                 role: role(node, login, query.start, query.end)?,
                 pr: PrRef {
@@ -765,7 +778,7 @@ mod tests {
     fn search_query_scopes_to_owner_or_repos() {
         assert_eq!(
             search_string(&q(&[]), Scope::Org, "involves:@me"),
-            "is:pr involves:@me org:acme-co updated:>=2026-10-16T04:00:00Z created:<2026-10-17T04:00:00Z"
+            "is:pr involves:@me org:acme-co updated:>=2026-10-16T04:00:00Z"
         );
         assert!(
             search_string(&q(&["web", "api"]), Scope::Org, "reviewed-by:@me")
@@ -805,6 +818,13 @@ mod tests {
             json!({ "comments": { "nodes": [comment(ROBB, AT)] } }),
         );
         assert_eq!(role_of(&discussed), Some(Role::Reviewed));
+        // Opened after the window, with a commit of mine inside it: still worked.
+        let opened_later = pr_node(
+            8,
+            "dana",
+            json!({ "createdAt": "2026-10-18T12:00:00Z", "commits": { "nodes": [commit(ROBB, AT)] } }),
+        );
+        assert_eq!(role_of(&opened_later), Some(Role::Worked));
         // Opened in the window, with only the author's own commits from before it.
         let opened = pr_node(
             6,
@@ -944,7 +964,7 @@ mod tests {
                 private_visible: true,
             }
         );
-        let day = "updated:>=2026-10-16T04:00:00Z created:<2026-10-17T04:00:00Z";
+        let day = "updated:>=2026-10-16T04:00:00Z";
         assert_eq!(
             canned.searches(),
             [
@@ -952,6 +972,31 @@ mod tests {
                 format!("is:pr reviewed-by:@me org:acme-co {day}"),
             ]
         );
+    }
+
+    #[test]
+    fn activity_keeps_only_the_queried_owner_and_repos() {
+        let foreign = |mut node: Value, owner: &str, repo: &str| {
+            node["repository"] = json!({ "name": repo, "owner": { "login": owner } });
+            node
+        };
+        let mine = |n| pr_node(n, ROBB, json!({ "mergedAt": AT }));
+        let nodes = vec![
+            mine(1),
+            foreign(mine(2), "other-co", "web"),
+            foreign(mine(3), "ACME-CO", "api"),
+            foreign(mine(4), "acme-co", "billing"),
+        ];
+        let mut check = check_data("Organization", 1);
+        check["data"]["r0"] = json!({ "id": 1 });
+        check["data"]["r1"] = json!({ "id": 2 });
+        let canned = Canned::new(check, nodes, vec![]);
+        let found = block_on(gather(|body| canned.post(body), &q(&["web", "API"]))).unwrap();
+        let numbers: Vec<u64> = found.prs.iter().map(|p| p.pr.number).collect();
+        assert_eq!(numbers, [1, 3]);
+        let whole = block_on(gather(|body| canned.post(body), &q(&[]))).unwrap();
+        let numbers: Vec<u64> = whole.prs.iter().map(|p| p.pr.number).collect();
+        assert_eq!(numbers, [1, 3, 4]);
     }
 
     #[test]
@@ -1156,9 +1201,14 @@ mod tests {
             parse_verify(&expiring, "acme-co", &[]),
             Ok(Verified {
                 login: ROBB.into(),
-                expires: Some("2027-01-15 00:00:00 UTC".into()),
+                expires: Some("2027-01-15T00:00:00Z".into()),
                 warning: None,
             })
+        );
+        let garbled = reply_with(200, &[(EXPIRES_HEADER, "next Tuesday")], &body);
+        assert_eq!(
+            parse_verify(&garbled, "acme-co", &[]).map(|v| v.expires),
+            Ok(None)
         );
         let lasting = reply_with(200, &[], &body);
         assert_eq!(
@@ -1293,7 +1343,11 @@ mod tests {
 
     #[test]
     fn a_token_that_cant_be_a_header_is_refused_without_echoing_it() {
-        let client = Client::new().unwrap();
+        // Closed loopback port: refusal happens before any request, but never reach the network.
+        let client = Client {
+            http: reqwest::Client::builder().no_proxy().build().unwrap(),
+            endpoint: "http://127.0.0.1:9/graphql".into(),
+        };
         let err = block_on(client.verify("github_pat\nsecret", "acme-co", &[])).unwrap_err();
         assert_eq!(err, GitHubError::Unauthorized);
         assert!(!err.to_string().contains("secret"));
