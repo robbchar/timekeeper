@@ -5,7 +5,7 @@ use crate::keychain::SecretStore;
 use crate::linear::{self, ActivityQuery, LinearApi};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use timekeeper_core::Project;
+use timekeeper_core::{IntegrationConfig, Project};
 
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -31,11 +31,15 @@ pub async fn suggest(
     linear_api: &impl LinearApi,
 ) -> Result<Vec<Suggestion>, String> {
     let mut suggestions = Vec::new();
-    if project.linear_enabled {
+    let linear_team = project.integrations.iter().find_map(|i| match &i.config {
+        IntegrationConfig::Linear { team_key } if i.enabled => Some(team_key.clone()),
+        _ => None,
+    });
+    if let Some(team_key) = linear_team {
         let query = ActivityQuery {
             start,
             end,
-            team_key: project.linear_team_key.clone(),
+            team_key,
         };
         let found = linear::suggest(secrets, linear_api, &query).await?;
         suggestions.push(Suggestion {
@@ -53,6 +57,7 @@ mod tests {
     use crate::linear::{Activity, IssueActivity, LinearError};
     use std::sync::Mutex;
     use tauri::async_runtime::block_on;
+    use timekeeper_core::Integration;
 
     struct SavedKey;
 
@@ -100,8 +105,12 @@ mod tests {
             name: "Labs".into(),
             color: None,
             archived: false,
-            linear_enabled,
-            linear_team_key: team.map(str::to_owned),
+            integrations: vec![Integration {
+                enabled: linear_enabled,
+                config: IntegrationConfig::Linear {
+                    team_key: team.map(str::to_owned),
+                },
+            }],
             rounding_minutes: None,
             rounding_mode: Default::default(),
         }

@@ -1,6 +1,7 @@
 //! Per-project integrations (Linear, GitHub): kinds and validated configs.
 
-use crate::{Error, Result};
+use crate::{Error, Project, Result, Store};
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
@@ -106,6 +107,120 @@ impl Integration {
     pub fn kind(&self) -> IntegrationKind {
         self.config.kind()
     }
+}
+
+impl Store {
+    /// The project's integrations in insertion order; a corrupt row names the project.
+    pub(crate) fn integrations_of(&self, project: &Project) -> Result<Vec<Integration>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT kind, enabled, config FROM project_integrations
+             WHERE project_id = ?1 ORDER BY rowid",
+        )?;
+        let rows = stmt.query_map([project.id], |r| {
+            Ok((
+                r.get::<_, IntegrationKind>(0)?,
+                r.get::<_, bool>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (kind, enabled, json) = row.map_err(|e| corrupt(project, &e))?;
+            let config: IntegrationConfig =
+                serde_json::from_str(&json).map_err(|e| corrupt(project, &e))?;
+            if config.kind() != kind {
+                return Err(corrupt(project, &"config does not match its kind"));
+            }
+            out.push(Integration { enabled, config });
+        }
+        Ok(out)
+    }
+
+    /// Adds `kind` to a project, enabled and unconfigured.
+    pub fn add_integration(&self, project_id: i64, kind: IntegrationKind) -> Result<Integration> {
+        self.project_name(project_id)?;
+        let config = IntegrationConfig::empty(kind);
+        let json = serde_json::to_string(&config)
+            .map_err(|e| Error::Invalid(format!("integration config: {e}")))?;
+        let added = self.conn.execute(
+            "INSERT OR IGNORE INTO project_integrations (project_id, kind, enabled, config)
+             VALUES (?1, ?2, 1, ?3)",
+            params![project_id, kind, json],
+        )?;
+        if added == 0 {
+            return Err(Error::Invalid(format!(
+                "project {project_id} already has a {kind} integration"
+            )));
+        }
+        Ok(Integration {
+            enabled: true,
+            config,
+        })
+    }
+
+    pub fn set_integration_enabled(
+        &self,
+        project_id: i64,
+        kind: IntegrationKind,
+        enabled: bool,
+    ) -> Result<()> {
+        let changed = self.conn.execute(
+            "UPDATE project_integrations SET enabled = ?3 WHERE project_id = ?1 AND kind = ?2",
+            params![project_id, kind, enabled],
+        )?;
+        self.require_integration(project_id, kind, changed)
+    }
+
+    /// Validates and stores `config`, returning it as stored.
+    pub fn set_integration_config(
+        &self,
+        project_id: i64,
+        config: IntegrationConfig,
+    ) -> Result<IntegrationConfig> {
+        let config = config.validated()?;
+        let json = serde_json::to_string(&config)
+            .map_err(|e| Error::Invalid(format!("integration config: {e}")))?;
+        let changed = self.conn.execute(
+            "UPDATE project_integrations SET config = ?3 WHERE project_id = ?1 AND kind = ?2",
+            params![project_id, config.kind(), json],
+        )?;
+        self.require_integration(project_id, config.kind(), changed)?;
+        Ok(config)
+    }
+
+    pub fn remove_integration(&self, project_id: i64, kind: IntegrationKind) -> Result<()> {
+        let changed = self.conn.execute(
+            "DELETE FROM project_integrations WHERE project_id = ?1 AND kind = ?2",
+            params![project_id, kind],
+        )?;
+        self.require_integration(project_id, kind, changed)
+    }
+
+    // Zero rows changed: the project is missing, or just lacks this integration.
+    fn require_integration(
+        &self,
+        project_id: i64,
+        kind: IntegrationKind,
+        changed: usize,
+    ) -> Result<()> {
+        if changed > 0 {
+            return Ok(());
+        }
+        self.conn
+            .query_row("SELECT 1 FROM projects WHERE id = ?1", [project_id], |_| {
+                Ok(())
+            })
+            .optional()?
+            .ok_or(Error::ProjectNotFound(project_id))?;
+        Err(Error::IntegrationNotFound(project_id, kind))
+    }
+}
+
+fn corrupt(project: &Project, cause: &dyn fmt::Display) -> Error {
+    Error::Invalid(format!(
+        "project {:?} has an unreadable integration: {cause}",
+        project.name
+    ))
 }
 
 /// A Linear team key as stored: trimmed and uppercased, `None` when blank.

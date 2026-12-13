@@ -24,8 +24,8 @@ use timekeeper_core::idle::{
     idle_action, idle_threshold, last_input_across_suspend, IdleAction, IDLE_MINUTES_SETTING,
 };
 use timekeeper_core::{
-    Entry, ImportReport, ManualTime, Project, Recovered, RoundingMode, Status, Store, Totals,
-    V1Data, WeekStart, PALETTE, ROUNDING_STEPS,
+    Entry, ImportReport, Integration, IntegrationConfig, IntegrationKind, ManualTime, Project,
+    Recovered, RoundingMode, Status, Store, Totals, V1Data, WeekStart, PALETTE, ROUNDING_STEPS,
 };
 
 /// Settings the UI is allowed to write.
@@ -361,26 +361,39 @@ fn set_project_archived(
 }
 
 #[tauri::command]
-fn set_project_linear_enabled(
+fn add_integration(
     state: State<AppState>,
     project_id: i64,
-    enabled: bool,
-) -> Result<(), String> {
+    kind: IntegrationKind,
+) -> Result<Integration, String> {
     state
         .lock_store()
-        .set_project_linear_enabled(project_id, enabled)
+        .add_integration(project_id, kind)
         .map_err(err)
 }
 
 #[tauri::command]
-fn set_project_linear_team(
+fn set_integration_enabled(
     state: State<AppState>,
     project_id: i64,
-    team_key: Option<String>,
+    kind: IntegrationKind,
+    enabled: bool,
 ) -> Result<(), String> {
     state
         .lock_store()
-        .set_project_linear_team(project_id, team_key.as_deref())
+        .set_integration_enabled(project_id, kind, enabled)
+        .map_err(err)
+}
+
+#[tauri::command]
+fn set_integration_config(
+    state: State<AppState>,
+    project_id: i64,
+    config: IntegrationConfig,
+) -> Result<IntegrationConfig, String> {
+    state
+        .lock_store()
+        .set_integration_config(project_id, config)
         .map_err(err)
 }
 
@@ -1183,8 +1196,9 @@ pub fn run() {
             backup_now,
             start_at_login,
             set_start_at_login,
-            set_project_linear_enabled,
-            set_project_linear_team,
+            add_integration,
+            set_integration_enabled,
+            set_integration_config,
             set_project_rounding,
             linear_key_status,
             save_linear_key,

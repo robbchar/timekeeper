@@ -15,7 +15,6 @@ mod integrations;
 mod schema;
 
 pub use import::{ImportReport, V1Data};
-use integrations::linear_team_key;
 pub use integrations::*;
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, SecondsFormat, Utc};
@@ -29,6 +28,8 @@ pub enum Error {
     Sqlite(#[from] rusqlite::Error),
     #[error("project {0} not found")]
     ProjectNotFound(i64),
+    #[error("project {0} has no {1} integration")]
+    IntegrationNotFound(i64, IntegrationKind),
     #[error("entry {0} not found")]
     EntryNotFound(i64),
     #[error("stop the timer before deleting entry {0}")]
@@ -63,10 +64,8 @@ pub struct Project {
     pub name: String,
     pub color: Option<String>,
     pub archived: bool,
-    /// Whether the notes editor offers "Suggest from Linear" for this project.
-    pub linear_enabled: bool,
-    /// Limits Linear suggestions to one team, e.g. `LABS`; `None` means any team.
-    pub linear_team_key: Option<String>,
+    /// Evidence sources for this project's notes, in the order they were added.
+    pub integrations: Vec<Integration>,
     /// Step that copied durations round to, one of [`ROUNDING_STEPS`]; `None` means exact.
     pub rounding_minutes: Option<i64>,
     /// Kept while rounding is off, so turning it back on restores the mode.
@@ -321,8 +320,7 @@ impl Store {
 
     pub fn projects(&self) -> Result<Vec<Project>> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, name, color, archived, linear_enabled, linear_team_key,
-                    rounding_minutes, rounding_mode
+            "SELECT id, name, color, archived, rounding_minutes, rounding_mode
              FROM projects ORDER BY archived, name",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -331,13 +329,16 @@ impl Store {
                 name: r.get(1)?,
                 color: r.get(2)?,
                 archived: r.get(3)?,
-                linear_enabled: r.get(4)?,
-                linear_team_key: r.get(5)?,
-                rounding_minutes: r.get(6)?,
-                rounding_mode: r.get(7)?,
+                integrations: Vec::new(),
+                rounding_minutes: r.get(4)?,
+                rounding_mode: r.get(5)?,
             })
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut projects = rows.collect::<rusqlite::Result<Vec<Project>>>()?;
+        for project in &mut projects {
+            project.integrations = self.integrations_of(project)?;
+        }
+        Ok(projects)
     }
 
     pub fn create_project(&self, name: &str, now: DateTime<Utc>) -> Result<Project> {
@@ -359,8 +360,7 @@ impl Store {
             name: name.to_string(),
             color: Some(color.to_string()),
             archived: false,
-            linear_enabled: false,
-            linear_team_key: None,
+            integrations: Vec::new(),
             rounding_minutes: None,
             rounding_mode: RoundingMode::default(),
         })
@@ -387,25 +387,6 @@ impl Store {
             id,
             "UPDATE projects SET archived = ?2 WHERE id = ?1",
             archived,
-        )
-    }
-
-    /// Turns Linear on or off for a project; its team key is kept either way.
-    pub fn set_project_linear_enabled(&self, id: i64, enabled: bool) -> Result<()> {
-        self.update_project(
-            id,
-            "UPDATE projects SET linear_enabled = ?2 WHERE id = ?1",
-            enabled,
-        )
-    }
-
-    /// Limits a project's Linear suggestions to one team; blank or `None` means any team.
-    pub fn set_project_linear_team(&self, id: i64, team_key: Option<&str>) -> Result<()> {
-        let team_key = linear_team_key(team_key)?;
-        self.update_project(
-            id,
-            "UPDATE projects SET linear_team_key = ?2 WHERE id = ?1",
-            team_key,
         )
     }
 
