@@ -73,7 +73,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 `npm test` already passes `--run`; calling `npx vitest` directly needs it too, or it starts watch
 mode. UI tests run in `America/New_York`, so date tests cross a DST change on every machine.
 
-Tests never touch the real keychain or Linear: `linear.rs` and `suggest.rs` tests use fakes. The one
+Tests never touch the real keychain, Linear or GitHub: the `linear.rs`, `github.rs` and `suggest.rs` tests use fakes. The one
 exception is `keychain::tests::round_trips_through_the_os_store`, which uses a scratch entry it
 deletes. On Windows it runs normally; on Linux it's ignored unless run under a throwaway Secret
 Service, as CI does:

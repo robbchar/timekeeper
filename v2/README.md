@@ -96,10 +96,11 @@ and open <http://localhost:1420>.
   delete in v2 comes back, with v1's current values, the next time you import.
 - v1 sessions whose project was deleted, or whose start time can't be read, are skipped and counted
   in the import notice rather than failing the import.
-- A Linear API key, if you add one, lives in Windows Credential Manager, or on Linux in the Secret
-  Service (GNOME Keyring or KWallet, which must be running), not in `timekeeper.db` or backups.
-  **Remove** in Settings deletes it. The app talks to `api.linear.app` only when you save or test
-  the key or press **Suggest from Linear**, and to nothing else. It only reads from Linear.
+- Integration tokens (a Linear key, a GitHub token), if you add them, live in Windows Credential
+  Manager, or on Linux in the Secret Service (GNOME Keyring or KWallet, which must be running), one
+  per project and integration, not in `timekeeper.db` or backups. **Remove** in Settings deletes
+  the token. The app talks to `api.linear.app` and `api.github.com` only when you save or test a
+  token or press **Suggest**, and to nothing else. It only reads from them.
 - While v2 is in progress, keep tracking real time in v1. Running both means two separate timers.
 
 ## Behaviour worth knowing
@@ -131,14 +132,22 @@ and open <http://localhost:1420>.
   timer's list but keeps its history and stays in the totals filter.
 - Each project can round what **Time** copies (5–60 minute steps; up, nearest or down). The hover
   text shows the exact value too; nothing rounded is stored.
-- Linear is opt-in per project on the Settings page, with an optional team key (e.g. `LABS`). Saving
-  a key checks it with Linear first; a key Linear refuses is never stored.
-- For those projects, **Suggest from Linear** under the timer's notes and under each day's entry
-  appends one line per Linear label (or project, for unlabelled issues) with the keys of the issues
-  you moved, commented on or had a PR change on that day, e.g.
-  `product access isolation (LABS-778, LABS-864)`. Issues you only created or were assigned are left
-  out. It never replaces what you wrote; in the day list it opens the notes so you can trim the
-  lines before they save.
+- Integrations are per project, added from **Add integration** on the Settings page. Linear takes
+  an optional team key (e.g. `LABS`); GitHub takes an owner (the client org or your user account)
+  and, optionally, repo names. Each has its own token, checked before it is saved: Linear's key must
+  be accepted, and GitHub's fine-grained token must see the owner and its repos and have
+  **Pull requests: Read-only**. Test shows when a GitHub token expires.
+- For projects with an integration on, **Suggest** under the timer's notes and under each day's
+  entry appends lines for that day. Linear gives one line per label (or project, for unlabelled
+  issues) with the keys of the issues you moved, commented on or had a PR change on, e.g.
+  `product access isolation (LABS-778, LABS-864)`. GitHub adds pull requests you worked on (commits,
+  merging or commenting on your own PR) after the keys, e.g. `(LABS-901, PR 298)`, and a
+  `review (PRs 302, 310)` line for ones you only reviewed. A PR whose ticket Linear reported shows
+  as the ticket only; PRs from several repos on one line read `web#302, api#88`. Issues you only
+  created or were assigned are left out. It never replaces what you wrote; in the day list it
+  opens the notes so you can trim the lines before they save. If a source fails, a notice beside
+  the button says so and the other source's lines still appear. Commits you push to a colleague's
+  PR are found only if the PR also involves you.
 
 ## Tests
 
