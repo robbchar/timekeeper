@@ -11,9 +11,12 @@
 
 pub mod idle;
 mod import;
+mod integrations;
 mod schema;
 
 pub use import::{ImportReport, V1Data};
+use integrations::linear_team_key;
+pub use integrations::*;
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -198,20 +201,6 @@ pub const PALETTE: &[&str] = &["teal", "coral", "blue", "gold", "purple", "green
 
 pub(crate) fn palette_color(n: i64) -> &'static str {
     PALETTE[(n.max(0) as usize) % PALETTE.len()]
-}
-
-/// A Linear team key as stored: trimmed and uppercased, `None` when blank.
-fn linear_team_key(key: Option<&str>) -> Result<Option<String>> {
-    let key = key.unwrap_or_default().trim();
-    if key.is_empty() {
-        return Ok(None);
-    }
-    if !key.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err(Error::Invalid(format!(
-            "a Linear team key is letters and digits, like LABS (got {key:?})"
-        )));
-    }
-    Ok(Some(key.to_ascii_uppercase()))
 }
 
 pub fn ts(t: DateTime<Utc>) -> String {

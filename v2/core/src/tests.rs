@@ -1826,3 +1826,98 @@ fn manual_time_rejects_bad_input() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn linear_config_validates_like_the_old_team_key() {
+    let c = IntegrationConfig::Linear {
+        team_key: Some(" labs ".into()),
+    }
+    .validated()
+    .unwrap();
+    assert_eq!(
+        c,
+        IntegrationConfig::Linear {
+            team_key: Some("LABS".into())
+        }
+    );
+    assert_eq!(
+        IntegrationConfig::Linear {
+            team_key: Some("  ".into())
+        }
+        .validated()
+        .unwrap(),
+        IntegrationConfig::Linear { team_key: None }
+    );
+    assert!(IntegrationConfig::Linear {
+        team_key: Some("LA-BS".into())
+    }
+    .validated()
+    .is_err());
+}
+
+#[test]
+fn github_owner_is_required_and_github_shaped() {
+    let ok = |o: &str| {
+        IntegrationConfig::Github {
+            owner: o.into(),
+            repos: vec![],
+        }
+        .validated()
+    };
+    assert_eq!(
+        ok(" acme-co ").unwrap(),
+        IntegrationConfig::Github {
+            owner: "acme-co".into(),
+            repos: vec![]
+        }
+    );
+    for bad in ["", "-acme", "acme-", "ac--me", "acme co", &"a".repeat(40)] {
+        assert!(ok(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn github_repos_accept_owner_prefix() {
+    let c = IntegrationConfig::Github {
+        owner: "acme-co".into(),
+        repos: vec![
+            " web ".into(),
+            "ACME-CO/api".into(),
+            "".into(),
+            "Web".into(),
+        ],
+    }
+    .validated()
+    .unwrap();
+    assert_eq!(
+        c,
+        IntegrationConfig::Github {
+            owner: "acme-co".into(),
+            repos: vec!["web".into(), "api".into()]
+        }
+    );
+    let other = IntegrationConfig::Github {
+        owner: "acme-co".into(),
+        repos: vec!["other/web".into()],
+    };
+    assert!(other.validated().is_err());
+    let bad = IntegrationConfig::Github {
+        owner: "acme-co".into(),
+        repos: vec!["we b".into()],
+    };
+    assert!(bad.validated().is_err());
+}
+
+#[test]
+fn integration_config_json_shape() {
+    let c = IntegrationConfig::Github {
+        owner: "acme-co".into(),
+        repos: vec!["web".into()],
+    };
+    assert_eq!(
+        serde_json::to_string(&c).unwrap(),
+        r#"{"kind":"github","owner":"acme-co","repos":["web"]}"#
+    );
+    let l: IntegrationConfig = serde_json::from_str(r#"{"kind":"linear","teamKey":null}"#).unwrap();
+    assert_eq!(l, IntegrationConfig::Linear { team_key: None });
+}
