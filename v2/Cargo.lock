@@ -4358,6 +4358,7 @@ name = "timekeeper"
 version = "0.6.0"
 dependencies = [
  "chrono",
+ "futures-util",
  "keyring",
  "keyring-core",
  "reqwest",

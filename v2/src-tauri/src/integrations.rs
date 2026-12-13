@@ -145,13 +145,13 @@ pub fn move_legacy_linear_key(
     vault: &impl Vault,
     linear_projects: &[i64],
 ) -> Result<usize, String> {
+    if linear_projects.is_empty() {
+        return Ok(0);
+    }
     let legacy = vault.entry(legacy_linear_user());
     let Some(key) = legacy.get()? else {
         return Ok(0);
     };
-    if linear_projects.is_empty() {
-        return Ok(0);
-    }
     let mut copied = 0;
     for &id in linear_projects {
         let entry = vault.entry(&integration_user(id, IntegrationKind::Linear));

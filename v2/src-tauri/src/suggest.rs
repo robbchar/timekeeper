@@ -1,82 +1,160 @@
-//! Lines suggested for a day's notes, one group per source the project has turned on.
-//! Linear is the only source so far; each source adds its own group here.
+//! Lines suggested for a day's notes, merged from every integration the project has turned on.
+//! A source that fails becomes a notice; the others still contribute their lines.
 
 use crate::evidence;
-use crate::keychain::SecretStore;
+use crate::github::{self, GitHubApi, PrQuery};
+use crate::keychain::{integration_user, Vault};
 use crate::linear::{self, ActivityQuery, LinearApi};
 use chrono::{DateTime, Utc};
+use futures_util::future::join;
 use serde::Serialize;
-use timekeeper_core::{IntegrationConfig, Project};
+use timekeeper_core::{IntegrationConfig, IntegrationKind, Project};
+
+/// Shown beside the button, never added to the notes.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Notice {
+    pub source: IntegrationKind,
+    pub message: String,
+}
 
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
-pub struct Suggestion {
-    pub source: Source,
+pub struct Suggested {
     pub lines: Vec<String>,
-    /// Shown to the user, never added to the notes.
-    pub notice: Option<String>,
+    pub notices: Vec<Notice>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub enum Source {
-    Linear,
-}
+const NO_OWNER: &str = "Set the GitHub owner in Settings.";
 
-/// Suggestions for `project` from `start` (inclusive) to `end` (exclusive).
+/// Suggestions for `project` from `start` (inclusive) to `end` (exclusive); never fails.
 pub async fn suggest(
     project: &Project,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
-    secrets: &impl SecretStore,
+    vault: &impl Vault,
     linear_api: &impl LinearApi,
-) -> Result<Vec<Suggestion>, String> {
-    let mut suggestions = Vec::new();
+    github_api: &impl GitHubApi,
+) -> Suggested {
     let linear_team = project.integrations.iter().find_map(|i| match &i.config {
         IntegrationConfig::Linear { team_key } if i.enabled => Some(team_key.clone()),
         _ => None,
     });
-    if let Some(team_key) = linear_team {
+    let github_scope = project.integrations.iter().find_map(|i| match &i.config {
+        IntegrationConfig::Github { owner, repos } if i.enabled => {
+            Some((owner.trim().to_owned(), repos.clone()))
+        }
+        _ => None,
+    });
+
+    let linear_found = async {
+        let team_key = linear_team?;
+        let secrets = vault.entry(&integration_user(project.id, IntegrationKind::Linear));
         let query = ActivityQuery {
             start,
             end,
             team_key,
         };
-        let found = linear::fetch(secrets, linear_api, &query).await?;
-        suggestions.push(Suggestion {
-            source: Source::Linear,
-            lines: evidence::notes_lines(&found.tickets, &[]),
-            notice: found.notice,
-        });
+        Some(linear::fetch(&secrets, linear_api, &query).await)
+    };
+    let github_found = async {
+        let (owner, repos) = github_scope?;
+        if owner.is_empty() {
+            return Some(Err(NO_OWNER.to_owned()));
+        }
+        let secrets = vault.entry(&integration_user(project.id, IntegrationKind::Github));
+        let query = PrQuery {
+            start,
+            end,
+            owner,
+            repos,
+        };
+        Some(github::fetch(&secrets, github_api, &query).await)
+    };
+    let (linear_found, github_found) = join(linear_found, github_found).await;
+
+    let mut notices = Vec::new();
+    let mut note = |source, notice: Option<String>| {
+        notices.extend(notice.map(|message| Notice { source, message }));
+    };
+    let mut tickets = Vec::new();
+    match linear_found {
+        Some(Ok(found)) => {
+            tickets = found.tickets;
+            note(IntegrationKind::Linear, found.notice);
+        }
+        Some(Err(message)) => note(IntegrationKind::Linear, Some(message)),
+        None => {}
     }
-    Ok(suggestions)
+    let mut prs = Vec::new();
+    match github_found {
+        Some(Ok(found)) => {
+            prs = found.prs;
+            note(IntegrationKind::Github, found.notice);
+        }
+        Some(Err(message)) => note(IntegrationKind::Github, Some(message)),
+        None => {}
+    }
+    Suggested {
+        lines: evidence::notes_lines(&tickets, &prs),
+        notices,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::evidence::{PrActivity, PrRef, Role};
+    use crate::github::{GitHubActivity, GitHubError, Verified};
+    use crate::keychain::fakes::FakeVault;
     use crate::linear::{Activity, IssueActivity, LinearError};
-    use std::sync::Mutex;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll};
     use tauri::async_runtime::block_on;
     use timekeeper_core::Integration;
 
-    struct SavedKey;
+    /// Pending once, then ready.
+    struct YieldNow(bool);
 
-    impl SecretStore for SavedKey {
-        fn get(&self) -> Result<Option<String>, String> {
-            Ok(Some("lin_api_saved".into()))
-        }
-        fn set(&self, _secret: &str) -> Result<(), String> {
-            Ok(())
-        }
-        fn delete(&self) -> Result<(), String> {
-            Ok(())
+    impl Future for YieldNow {
+        type Output = ();
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            if self.0 {
+                return Poll::Ready(());
+            }
+            self.0 = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
         }
     }
 
-    /// Records each activity query and answers with one commented issue.
+    /// Two callers meet here; a caller that waits too long gives up instead of hanging.
+    #[derive(Default, Clone)]
+    struct Rendezvous(Arc<AtomicUsize>);
+
+    impl Rendezvous {
+        async fn meet(&self) -> bool {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            for _ in 0..100 {
+                if self.0.load(Ordering::SeqCst) >= 2 {
+                    return true;
+                }
+                YieldNow(false).await;
+            }
+            false
+        }
+    }
+
+    /// Records each activity query; answers with one commented issue, or `failure`.
     #[derive(Default)]
-    struct FakeLinear(Mutex<Vec<ActivityQuery>>);
+    struct FakeLinear {
+        asked: Mutex<Vec<ActivityQuery>>,
+        failure: Option<LinearError>,
+        meet: Option<Rendezvous>,
+    }
 
     impl LinearApi for FakeLinear {
         async fn viewer(&self, _key: &str) -> Result<String, LinearError> {
@@ -87,7 +165,15 @@ mod tests {
             _key: &str,
             query: &ActivityQuery,
         ) -> Result<Activity, LinearError> {
-            self.0.lock().unwrap().push(query.clone());
+            self.asked.lock().unwrap().push(query.clone());
+            if let Some(meet) = &self.meet {
+                if !meet.meet().await {
+                    return Err(LinearError::Linear("ran sequentially".into()));
+                }
+            }
+            if let Some(e) = &self.failure {
+                return Err(e.clone());
+            }
             Ok(Activity {
                 issues: vec![IssueActivity {
                     identifier: "LABS-1".into(),
@@ -100,21 +186,91 @@ mod tests {
         }
     }
 
-    fn project(linear_enabled: bool, team: Option<&str>) -> Project {
+    /// Records each PR query; answers with `prs`, or `failure`.
+    #[derive(Default)]
+    struct FakeGitHub {
+        asked: Mutex<Vec<PrQuery>>,
+        prs: Vec<PrActivity>,
+        failure: Option<GitHubError>,
+        meet: Option<Rendezvous>,
+    }
+
+    impl GitHubApi for FakeGitHub {
+        async fn verify(
+            &self,
+            _token: &str,
+            _owner: &str,
+            _repos: &[String],
+        ) -> Result<Verified, GitHubError> {
+            unreachable!("suggest never verifies")
+        }
+        async fn activity(
+            &self,
+            _token: &str,
+            query: &PrQuery,
+        ) -> Result<GitHubActivity, GitHubError> {
+            self.asked.lock().unwrap().push(query.clone());
+            if let Some(meet) = &self.meet {
+                if !meet.meet().await {
+                    return Err(GitHubError::GitHub("ran sequentially".into()));
+                }
+            }
+            if let Some(e) = &self.failure {
+                return Err(e.clone());
+            }
+            Ok(GitHubActivity {
+                prs: self.prs.clone(),
+                truncated: false,
+                private_visible: true,
+            })
+        }
+    }
+
+    fn pr(number: u64, title: &str, role: Role) -> PrActivity {
+        PrActivity {
+            pr: PrRef {
+                owner: "acme".into(),
+                repo: "web".into(),
+                number,
+            },
+            title: title.into(),
+            head_branch: "feature".into(),
+            role,
+        }
+    }
+
+    fn project(linear: bool, github: bool, owner: &str) -> Project {
         Project {
             id: 1,
             name: "Labs".into(),
             color: None,
             archived: false,
-            integrations: vec![Integration {
-                enabled: linear_enabled,
-                config: IntegrationConfig::Linear {
-                    team_key: team.map(str::to_owned),
+            integrations: vec![
+                Integration {
+                    enabled: linear,
+                    config: IntegrationConfig::Linear {
+                        team_key: Some("LABS".into()),
+                    },
                 },
-            }],
+                Integration {
+                    enabled: github,
+                    config: IntegrationConfig::Github {
+                        owner: owner.into(),
+                        repos: vec!["web".into()],
+                    },
+                },
+            ],
             rounding_minutes: None,
             rounding_mode: Default::default(),
         }
+    }
+
+    fn vault() -> FakeVault {
+        let vault = FakeVault::default();
+        for kind in [IntegrationKind::Linear, IntegrationKind::Github] {
+            vault.put(&integration_user(1, kind), "secret");
+        }
+        vault
     }
 
     fn range() -> (DateTime<Utc>, DateTime<Utc>) {
@@ -124,54 +280,154 @@ mod tests {
         )
     }
 
-    #[test]
-    fn linear_lines_for_a_linear_project() {
-        let api = FakeLinear::default();
+    fn run(project: &Project, linear: &FakeLinear, github: &FakeGitHub) -> Suggested {
         let (start, end) = range();
-        let got = block_on(suggest(
-            &project(true, Some("LABS")),
-            start,
-            end,
-            &SavedKey,
-            &api,
-        ));
+        block_on(suggest(project, start, end, &vault(), linear, github))
+    }
+
+    #[test]
+    fn merges_linear_and_github() {
+        let github = FakeGitHub {
+            prs: vec![pr(302, "Review web", Role::Reviewed)],
+            ..Default::default()
+        };
+        let linear = FakeLinear::default();
+        let got = run(&project(true, true, "acme"), &linear, &github);
         assert_eq!(
             got,
-            Ok(vec![Suggestion {
-                source: Source::Linear,
-                lines: vec!["access (LABS-1)".into()],
-                notice: None,
-            }])
+            Suggested {
+                lines: vec!["access (LABS-1)".into(), "review (PR 302)".into()],
+                notices: vec![],
+            }
         );
+        let (start, end) = range();
         assert_eq!(
-            *api.0.lock().unwrap(),
+            *linear.asked.lock().unwrap(),
             [ActivityQuery {
                 start,
                 end,
                 team_key: Some("LABS".into())
             }]
         );
+        assert_eq!(
+            *github.asked.lock().unwrap(),
+            [PrQuery {
+                start,
+                end,
+                owner: "acme".into(),
+                repos: vec!["web".into()]
+            }]
+        );
     }
 
     #[test]
-    fn nothing_and_no_calls_without_a_source() {
-        let api = FakeLinear::default();
-        let (start, end) = range();
-        let got = block_on(suggest(&project(false, None), start, end, &SavedKey, &api));
-        assert_eq!(got, Ok(vec![]));
-        assert!(api.0.lock().unwrap().is_empty());
+    fn a_failing_source_is_a_notice() {
+        let github = FakeGitHub {
+            failure: Some(GitHubError::RateLimited),
+            ..Default::default()
+        };
+        let got = run(
+            &project(true, true, "acme"),
+            &FakeLinear::default(),
+            &github,
+        );
+        assert_eq!(
+            got,
+            Suggested {
+                lines: vec!["access (LABS-1)".into()],
+                notices: vec![Notice {
+                    source: IntegrationKind::Github,
+                    message: GitHubError::RateLimited.to_string(),
+                }],
+            }
+        );
+    }
+
+    #[test]
+    fn linear_failing_leaves_prs_as_prs() {
+        let linear = FakeLinear {
+            failure: Some(LinearError::RateLimited),
+            ..Default::default()
+        };
+        let github = FakeGitHub {
+            prs: vec![pr(5, "LABS-1 x", Role::Worked)],
+            ..Default::default()
+        };
+        let got = run(&project(true, true, "acme"), &linear, &github);
+        assert_eq!(got.lines, vec!["(PR 5)".to_owned()]);
+        assert_eq!(
+            got.notices,
+            vec![Notice {
+                source: IntegrationKind::Linear,
+                message: LinearError::RateLimited.to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn disabled_integrations_are_not_asked() {
+        let (linear, github) = (FakeLinear::default(), FakeGitHub::default());
+        let got = run(&project(false, false, "acme"), &linear, &github);
+        assert_eq!(
+            got,
+            Suggested {
+                lines: vec![],
+                notices: vec![]
+            }
+        );
+        assert!(linear.asked.lock().unwrap().is_empty());
+        assert!(github.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn github_without_owner_asks_nothing() {
+        let github = FakeGitHub::default();
+        let got = run(&project(false, true, ""), &FakeLinear::default(), &github);
+        assert_eq!(
+            got,
+            Suggested {
+                lines: vec![],
+                notices: vec![Notice {
+                    source: IntegrationKind::Github,
+                    message: "Set the GitHub owner in Settings.".into(),
+                }],
+            }
+        );
+        assert!(github.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn runs_sources_concurrently() {
+        let meet = Rendezvous::default();
+        let linear = FakeLinear {
+            meet: Some(meet.clone()),
+            ..Default::default()
+        };
+        let github = FakeGitHub {
+            meet: Some(meet),
+            prs: vec![pr(302, "Review web", Role::Reviewed)],
+            ..Default::default()
+        };
+        let got = run(&project(true, true, "acme"), &linear, &github);
+        assert_eq!(got.notices, vec![]);
+        assert_eq!(got.lines.len(), 2);
     }
 
     #[test]
     fn serializes_for_the_ui() {
-        let s = Suggestion {
-            source: Source::Linear,
+        let s = Suggested {
             lines: vec!["x".into()],
-            notice: Some("partial".into()),
+            notices: vec![Notice {
+                source: IntegrationKind::Github,
+                message: "m".into(),
+            }],
         };
         assert_eq!(
             serde_json::to_value(&s).unwrap(),
-            serde_json::json!({ "source": "linear", "lines": ["x"], "notice": "partial" })
+            serde_json::json!({
+                "lines": ["x"],
+                "notices": [{ "source": "github", "message": "m" }]
+            })
         );
     }
 }

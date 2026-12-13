@@ -12,7 +12,6 @@ mod overrides;
 mod suggest;
 
 use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Utc};
-use keychain::Vault;
 use overrides::Overrides;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -486,16 +485,19 @@ async fn suggest_notes(
     state: State<'_, AppState>,
     project_id: i64,
     day: String,
-) -> Result<Vec<suggest::Suggestion>, String> {
+) -> Result<suggest::Suggested, String> {
     let day = NaiveDate::parse_from_str(&day, "%Y-%m-%d").map_err(err)?;
     let project = project_by_id(&state, project_id)?;
     let (start, end) = local_day_range(day);
-    // Until suggest reads every source, it still runs on the project's Linear entry.
-    let linear_key = state.vault.entry(&keychain::integration_user(
-        project_id,
-        IntegrationKind::Linear,
-    ));
-    suggest::suggest(&project, start, end, &linear_key, &state.linear).await
+    Ok(suggest::suggest(
+        &project,
+        start,
+        end,
+        &state.vault,
+        &state.linear,
+        &state.github,
+    )
+    .await)
 }
 
 #[tauri::command]

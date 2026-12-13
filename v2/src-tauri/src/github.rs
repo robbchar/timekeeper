@@ -1,7 +1,5 @@
 //! GitHub's GraphQL API, for the PRs the token's user worked on or reviewed.
 //! Only this module calls GitHub, and only `ENDPOINT`; the token never reaches the UI or an error.
-// Tasks 6–7 wire this into the credential commands and Suggest.
-#![allow(dead_code)]
 
 use crate::evidence::{PrActivity, PrRef, Role};
 use crate::keychain::SecretStore;
@@ -577,30 +575,16 @@ pub async fn fetch(
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    use crate::keychain::fakes::{FakeEntry, FakeVault};
+    use crate::keychain::Vault;
     use reqwest::header::{HeaderValue, AUTHORIZATION, USER_AGENT};
     use std::sync::Mutex;
     use tauri::async_runtime::block_on;
 
-    #[derive(Default)]
-    struct FakeKeychain(Mutex<Option<String>>);
-
-    impl SecretStore for FakeKeychain {
-        fn get(&self) -> Result<Option<String>, String> {
-            Ok(self.0.lock().unwrap().clone())
-        }
-        fn set(&self, secret: &str) -> Result<(), String> {
-            *self.0.lock().unwrap() = Some(secret.into());
-            Ok(())
-        }
-        fn delete(&self) -> Result<(), String> {
-            *self.0.lock().unwrap() = None;
-            Ok(())
-        }
-    }
-
-    fn saved(token: &str) -> FakeKeychain {
-        FakeKeychain(Mutex::new(Some(token.into())))
+    fn saved(token: &str) -> FakeEntry {
+        let vault = FakeVault::default();
+        vault.put("github", token);
+        vault.entry("github")
     }
 
     /// Answers `activity` with `activity` and records the tokens it was asked with.
@@ -1406,7 +1390,7 @@ mod tests {
     fn fetch_without_a_token_asks_nothing() {
         let api = FakeGitHub::with(Ok(GitHubActivity::default()));
         assert_eq!(
-            block_on(fetch(&FakeKeychain::default(), &api, &q(&[]))),
+            block_on(fetch(&FakeVault::default().entry("github"), &api, &q(&[]))),
             Err("No GitHub token is saved.".into())
         );
         assert!(api.asked.lock().unwrap().is_empty());
