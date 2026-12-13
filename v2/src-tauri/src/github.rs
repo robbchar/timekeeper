@@ -388,7 +388,7 @@ fn search_body(search: &str, login: &str, after: Option<&str>) -> Value {
 }
 
 /// What `login` did to one PR inside `[start, end)`, if it counts as time.
-/// A commit wins over a review, so fixing up a colleague's PR is work.
+/// A commit wins over a review; on my own PR a review is a thread reply, so it's work too.
 fn role(pr: &Value, login: &str, start: DateTime<Utc>, end: DateTime<Utc>) -> Option<Role> {
     fn nodes(connection: &Value) -> &[Value] {
         connection["nodes"]
@@ -418,7 +418,7 @@ fn role(pr: &Value, login: &str, start: DateTime<Utc>, end: DateTime<Utc>) -> Op
         .iter()
         .any(|r| in_window(&r["submittedAt"]));
     let mine = is_me(&pr["author"]);
-    if committed || (mine && (in_window(&pr["mergedAt"]) || commented)) {
+    if committed || (mine && (in_window(&pr["mergedAt"]) || commented || reviewed)) {
         Some(Role::Worked)
     } else if !mine && (reviewed || commented) {
         Some(Role::Reviewed)
@@ -813,6 +813,21 @@ mod tests {
             }),
         );
         assert_eq!(role_of(&requested), None);
+    }
+
+    #[test]
+    fn roles_count_review_replies_on_my_own_pr_as_worked() {
+        // GitHub records replies to review threads as the replier's COMMENTED review.
+        let replied = |at: &str| {
+            pr_node(
+                1,
+                ROBB,
+                json!({ "reviews": { "nodes": [{ "submittedAt": at, "state": "COMMENTED" }] } }),
+            )
+        };
+        assert_eq!(role_of(&replied(AT)), Some(Role::Worked));
+        assert_eq!(role_of(&replied("2026-10-16T03:59:59Z")), None);
+        assert_eq!(role_of(&replied("2026-10-17T04:00:00Z")), None);
     }
 
     #[test]
