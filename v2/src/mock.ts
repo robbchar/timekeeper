@@ -2,14 +2,18 @@
 // a plain browser. Synthetic data; no real records.
 
 import type {
+  Connected,
   Entry,
   IdlePrompt,
   ImportReport,
+  Integration,
+  IntegrationConfig,
+  IntegrationKind,
   Project,
   RoundingMode,
   Snapshot,
   Status,
-  Suggestion,
+  Suggested,
   Totals,
 } from "./api";
 import { addDays, localDay } from "./format";
@@ -20,8 +24,10 @@ const projects: Project[] = [
     name: "Acme Portal",
     color: "teal",
     archived: false,
-    linearEnabled: false,
-    linearTeamKey: null,
+    integrations: [
+      { enabled: true, config: { kind: "linear", teamKey: null } },
+      { enabled: true, config: { kind: "github", owner: "acme-co", repos: ["web"] } },
+    ],
     roundingMinutes: null,
     roundingMode: "nearest",
   },
@@ -30,8 +36,7 @@ const projects: Project[] = [
     name: "Side project",
     color: "gold",
     archived: false,
-    linearEnabled: false,
-    linearTeamKey: null,
+    integrations: [],
     roundingMinutes: null,
     roundingMode: "nearest",
   },
@@ -98,10 +103,68 @@ const settings: Record<string, string> = {};
 let v1ImportedAt: string | null = null;
 let startAtLogin = false;
 let idlePrompt: IdlePrompt | null = null;
-// Held in memory only; a browser preview never talks to Linear.
-let linearKey: string | null = null;
-const LINEAR_UNAUTHORIZED =
-  "Linear didn't accept this key. Check that it's a personal API key that hasn't been revoked.";
+// Secrets held in memory only, keyed `${projectId}:${kind}`; a browser preview never calls a provider.
+const credentials = new Map<string, string>();
+const credentialKey = (projectId: unknown, kind: unknown) => `${String(projectId)}:${String(kind)}`;
+const NO_CREDENTIAL: Record<IntegrationKind, string> = {
+  linear: "No Linear API key is saved.",
+  github: "No GitHub token is saved.",
+};
+const EMPTY_SECRET: Record<IntegrationKind, string> = {
+  linear: "Paste a Linear API key first.",
+  github: "Paste a GitHub token first.",
+};
+const SECRET_PREFIX: Record<IntegrationKind, string> = {
+  linear: "lin_api_",
+  github: "github_pat_",
+};
+const UNAUTHORIZED: Record<IntegrationKind, string> = {
+  linear:
+    "Linear didn't accept this key. Check that it's a personal API key that hasn't been revoked.",
+  github:
+    "GitHub didn't accept this token. Check that it's a fine-grained token that hasn't expired.",
+};
+const CANNED_LINE: Record<IntegrationKind, string> = {
+  linear: "access (LABS-1)",
+  github: "review (PR 302)",
+};
+
+function integration(projectId: unknown, kind: unknown): Integration {
+  const found = project(projectId).integrations.find((i) => i.config.kind === kind);
+  if (!found) throw new Refused(`project ${String(projectId)} has no ${String(kind)} integration`);
+  return found;
+}
+
+// Mirrors the core's normalization and messages.
+function validated(config: IntegrationConfig): IntegrationConfig {
+  if (config.kind === "linear") {
+    const key = (config.teamKey ?? "").trim();
+    if (key && !/^[a-z0-9]+$/i.test(key)) {
+      throw new Refused(`a Linear team key is letters and digits, like LABS (got "${key}")`);
+    }
+    return { kind: "linear", teamKey: key ? key.toUpperCase() : null };
+  }
+  const owner = config.owner.trim();
+  if (!/^(?!-)(?!.*--)[a-z0-9-]{1,39}(?<!-)$/i.test(owner)) {
+    throw new Refused(
+      `a GitHub owner is the org or user name from its URL, like acme-co (got "${owner}")`,
+    );
+  }
+  const repos: string[] = [];
+  for (const raw of config.repos.map((r) => r.trim()).filter(Boolean)) {
+    const [head, tail] = raw.split("/", 2);
+    const name = tail !== undefined && head.toLowerCase() === owner.toLowerCase() ? tail : raw;
+    if (!/^[a-z0-9._-]{1,100}$/i.test(name)) {
+      throw new Refused(`a repo is a name in ${owner}, like web (got "${raw}")`);
+    }
+    if (!repos.some((r) => r.toLowerCase() === name.toLowerCase())) repos.push(name);
+  }
+  return { kind: "github", owner, repos };
+}
+
+function connected(secret: string): Connected {
+  return { hint: secret.slice(-4), account: "Mock Viewer", expires: null, warning: null };
+}
 
 function secondsOf(e: MockEntry): number {
   const live = running?.entryId === e.id ? (Date.now() - running.startedAt) / 1000 : 0;
@@ -299,8 +362,7 @@ function handle<T>(cmd: string, a: Record<string, unknown>): T {
         name: (a.name as string).trim(),
         color: palette[projects.length % palette.length],
         archived: false,
-        linearEnabled: false,
-        linearTeamKey: null,
+        integrations: [],
         roundingMinutes: null,
         roundingMode: "nearest",
       };
@@ -348,15 +410,32 @@ function handle<T>(cmd: string, a: Record<string, unknown>): T {
     case "set_start_at_login":
       startAtLogin = a.enabled as boolean;
       return undefined as T;
-    case "set_project_linear_enabled":
-      project(a.projectId).linearEnabled = a.enabled as boolean;
-      return undefined as T;
-    case "set_project_linear_team": {
-      const teamKey = ((a.teamKey as string | null) ?? "").trim();
-      if (teamKey && !/^[a-z0-9]+$/i.test(teamKey)) {
-        throw new Refused(`a Linear team key is letters and digits, like LABS (got "${teamKey}")`);
+    case "add_integration": {
+      const p = project(a.projectId);
+      const kind = a.kind as IntegrationKind;
+      if (p.integrations.some((i) => i.config.kind === kind)) {
+        throw new Refused(`project ${p.id} already has a ${kind} integration`);
       }
-      project(a.projectId).linearTeamKey = teamKey ? teamKey.toUpperCase() : null;
+      const added: Integration = {
+        enabled: true,
+        config: kind === "linear" ? { kind, teamKey: null } : { kind, owner: "", repos: [] },
+      };
+      p.integrations.push(added);
+      return { ...added } as T;
+    }
+    case "set_integration_enabled":
+      integration(a.projectId, a.kind).enabled = a.enabled as boolean;
+      return undefined as T;
+    case "set_integration_config": {
+      const config = validated(a.config as IntegrationConfig);
+      integration(a.projectId, config.kind).config = config;
+      return config as T;
+    }
+    case "remove_integration": {
+      integration(a.projectId, a.kind);
+      const p = project(a.projectId);
+      p.integrations = p.integrations.filter((i) => i.config.kind !== a.kind);
+      credentials.delete(credentialKey(a.projectId, a.kind));
       return undefined as T;
     }
     case "set_project_rounding": {
@@ -375,28 +454,38 @@ function handle<T>(cmd: string, a: Record<string, unknown>): T {
       p.roundingMode = mode;
       return undefined as T;
     }
-    case "linear_key_status":
-      return (linearKey ? { hint: linearKey.slice(-4) } : null) as T;
-    case "save_linear_key": {
-      const key = (a.key as string).trim();
-      if (!key) throw new Refused("Paste a Linear API key first.");
-      if (!key.startsWith("lin_api_")) throw new Refused(LINEAR_UNAUTHORIZED);
-      linearKey = key;
-      return { hint: key.slice(-4), viewer: "Mock Viewer" } as T;
+    case "integration_credential_status": {
+      const secret = credentials.get(credentialKey(a.projectId, a.kind));
+      return (secret ? { hint: secret.slice(-4) } : null) as T;
     }
-    case "test_linear_connection":
-      if (!linearKey) throw new Refused("No Linear API key is saved.");
-      return "Mock Viewer" as T;
-    case "remove_linear_key":
-      linearKey = null;
-      return undefined as T;
+    case "save_integration_credential": {
+      const kind = a.kind as IntegrationKind;
+      const secret = (a.secret as string).trim();
+      if (!secret) throw new Refused(EMPTY_SECRET[kind]);
+      const { config } = integration(a.projectId, kind);
+      if (config.kind === "github" && !config.owner)
+        throw new Refused("Set the GitHub owner first.");
+      if (!secret.startsWith(SECRET_PREFIX[kind])) throw new Refused(UNAUTHORIZED[kind]);
+      credentials.set(credentialKey(a.projectId, kind), secret);
+      return connected(secret) as T;
+    }
+    case "test_integration": {
+      const secret = credentials.get(credentialKey(a.projectId, a.kind));
+      if (!secret) throw new Refused(NO_CREDENTIAL[a.kind as IntegrationKind]);
+      return connected(secret) as T;
+    }
     case "suggest_notes": {
-      const p = project(a.projectId);
-      if (!p.linearEnabled) return [] as T;
-      if (!linearKey) throw new Refused("No Linear API key is saved.");
-      const team = p.linearTeamKey ?? "MOCK";
-      const line = `mock label for ${a.day as string} (${team}-1, ${team}-2)`;
-      return [{ source: "linear", lines: [line], notice: null }] satisfies Suggestion[] as T;
+      // A missing credential is a notice, not a failure; notices never become lines.
+      const out: Suggested = { lines: [], notices: [] };
+      for (const { enabled, config } of project(a.projectId).integrations) {
+        if (!enabled) continue;
+        if (credentials.has(credentialKey(a.projectId, config.kind))) {
+          out.lines.push(CANNED_LINE[config.kind]);
+        } else {
+          out.notices.push({ source: config.kind, message: NO_CREDENTIAL[config.kind] });
+        }
+      }
+      return out as T;
     }
   }
   throw new Error(`mock: unknown command ${cmd}`);

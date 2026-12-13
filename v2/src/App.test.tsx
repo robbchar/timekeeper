@@ -4,7 +4,8 @@ import { api, Entry, ImportReport, Snapshot } from "./api";
 import App from "./App";
 import { localDay } from "./format";
 
-vi.mock("./api", () => ({
+vi.mock("./api", async (importActual) => ({
+  suggestsNotes: (await importActual<typeof import("./api")>()).suggestsNotes,
   api: {
     snapshot: vi.fn(),
     entries: vi.fn(),
@@ -14,7 +15,6 @@ vi.mock("./api", () => ({
     answerIdlePrompt: vi.fn(),
     onTimerChanged: vi.fn(() => Promise.resolve(() => {})),
     startAtLogin: vi.fn(() => Promise.resolve(null)),
-    linearKeyStatus: vi.fn(() => Promise.resolve(null)),
   },
 }));
 
@@ -38,8 +38,7 @@ const snapshot: Snapshot = {
       name: "Acme",
       color: null,
       archived: false,
-      linearEnabled: false,
-      linearTeamKey: null,
+      integrations: [],
       roundingMinutes: null,
       roundingMode: "nearest",
     },
@@ -48,8 +47,7 @@ const snapshot: Snapshot = {
       name: "Beta",
       color: null,
       archived: false,
-      linearEnabled: false,
-      linearTeamKey: null,
+      integrations: [],
       roundingMinutes: null,
       roundingMode: "nearest",
     },

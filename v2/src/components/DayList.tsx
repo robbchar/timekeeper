@@ -1,5 +1,5 @@
 import { MouseEvent, useLayoutEffect, useRef, useState } from "react";
-import { api, Entry, Project } from "../api";
+import { api, Entry, Project, suggestsNotes } from "../api";
 import {
   dayHeading,
   DateFormat,
@@ -227,7 +227,7 @@ function EntryRow({
             {notes.unsaved ? notes.draft : entry.notes || "Add notes"}
           </button>
         )}
-        {project?.linearEnabled && (
+        {project && suggestsNotes(project) && (
           <SuggestButton
             projectId={entry.projectId}
             day={entry.day}

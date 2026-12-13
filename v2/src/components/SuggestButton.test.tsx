@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { api, Suggestion } from "../api";
+import { api, Suggested } from "../api";
 import { appendLines, SuggestButton } from "./SuggestButton";
 
 vi.mock("../api", () => ({
@@ -32,34 +32,34 @@ describe("SuggestButton", () => {
   };
 
   it("asks for the entry's project and day and hands over every line", async () => {
-    vi.mocked(api.suggestNotes).mockResolvedValue([
-      { source: "linear", lines: ["LABS-1 A — commented", "LABS-2 B — created"], notice: null },
-    ]);
+    vi.mocked(api.suggestNotes).mockResolvedValue({
+      lines: ["access (LABS-1)", "review (PR 302)"],
+      notices: [],
+    });
     const { onSuggested, button } = renderButton();
     fireEvent.click(button);
     await waitFor(() =>
-      expect(onSuggested).toHaveBeenCalledWith("LABS-1 A — commented\nLABS-2 B — created"),
+      expect(onSuggested).toHaveBeenCalledWith("access (LABS-1)\nreview (PR 302)"),
     );
     expect(api.suggestNotes).toHaveBeenCalledWith(4, "2026-10-16");
-    expect(button).toHaveTextContent("Suggest from Linear");
+    expect(button).toHaveTextContent("Suggest");
+    expect(button).toHaveAttribute("title", "Append what you did on 2026-10-16");
   });
 
   it("says it's busy while waiting", async () => {
-    let resolve: (v: []) => void = () => {};
+    let resolve: (v: Suggested) => void = () => {};
     vi.mocked(api.suggestNotes).mockReturnValue(new Promise((r) => (resolve = r)));
     const { button } = renderButton();
     fireEvent.click(button);
-    expect(button).toHaveTextContent("Asking Linear…");
+    expect(button).toHaveTextContent("Suggesting…");
     expect(button).toBeDisabled();
-    await act(async () => resolve([]));
+    await act(async () => resolve({ lines: [], notices: [] }));
   });
 
   it("says when nothing was found and appends nothing", async () => {
     vi.useFakeTimers();
     try {
-      vi.mocked(api.suggestNotes).mockResolvedValue([
-        { source: "linear", lines: [], notice: null },
-      ]);
+      vi.mocked(api.suggestNotes).mockResolvedValue({ lines: [], notices: [] });
       const { onSuggested, button } = renderButton();
       await act(async () => fireEvent.click(button));
       expect(button).toHaveTextContent("Nothing found");
@@ -67,7 +67,7 @@ describe("SuggestButton", () => {
       act(() => {
         vi.advanceTimersByTime(1500);
       });
-      expect(button).toHaveTextContent("Suggest from Linear");
+      expect(button).toHaveTextContent("Suggest");
     } finally {
       vi.useRealTimers();
     }
@@ -95,22 +95,37 @@ describe("SuggestButton", () => {
     expect(mouseDown.defaultPrevented).toBe(true);
   });
 
-  it("shows a notice beside the button instead of adding it to the notes", async () => {
-    vi.mocked(api.suggestNotes).mockResolvedValue([
-      { source: "linear", lines: ["LABS-1 A — commented"], notice: "Some issues are missing." },
-    ]);
+  it("shows notices beside the button instead of adding them to the notes", async () => {
+    vi.mocked(api.suggestNotes).mockResolvedValue({
+      lines: ["access (LABS-1)"],
+      notices: [
+        { source: "linear", message: "Some issues are missing." },
+        { source: "github", message: "No GitHub token is saved." },
+      ],
+    });
     const { onSuggested, button } = renderButton();
     fireEvent.click(button);
-    expect(await screen.findByRole("status")).toHaveTextContent("Some issues are missing.");
-    expect(onSuggested).toHaveBeenCalledWith("LABS-1 A — commented");
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Some issues are missing. No GitHub token is saved.",
+    );
+    expect(onSuggested).toHaveBeenCalledWith("access (LABS-1)");
+  });
+
+  it("shows a notice even when nothing was found", async () => {
+    vi.mocked(api.suggestNotes).mockResolvedValue({
+      lines: [],
+      notices: [{ source: "github", message: "No GitHub token is saved." }],
+    });
+    const { onSuggested, button } = renderButton();
+    fireEvent.click(button);
+    expect(await screen.findByRole("status")).toHaveTextContent("No GitHub token is saved.");
+    expect(onSuggested).not.toHaveBeenCalled();
   });
 
   it("stays busy if asked again before the empty message clears", async () => {
     vi.useFakeTimers();
     try {
-      vi.mocked(api.suggestNotes).mockResolvedValueOnce([
-        { source: "linear", lines: [], notice: null },
-      ]);
+      vi.mocked(api.suggestNotes).mockResolvedValueOnce({ lines: [], notices: [] });
       const { button } = renderButton();
       await act(async () => fireEvent.click(button));
       expect(button).toHaveTextContent("Nothing found");
@@ -119,7 +134,7 @@ describe("SuggestButton", () => {
       act(() => {
         vi.advanceTimersByTime(1500);
       });
-      expect(button).toHaveTextContent("Asking Linear…");
+      expect(button).toHaveTextContent("Suggesting…");
       expect(button).toBeDisabled();
     } finally {
       vi.useRealTimers();
@@ -127,7 +142,7 @@ describe("SuggestButton", () => {
   });
 
   it("hands a late reply to the latest callback", async () => {
-    let resolve: (v: Suggestion[]) => void = () => {};
+    let resolve: (v: Suggested) => void = () => {};
     vi.mocked(api.suggestNotes).mockReturnValue(new Promise((r) => (resolve = r)));
     const first = vi.fn();
     const latest = vi.fn();
@@ -138,18 +153,18 @@ describe("SuggestButton", () => {
     rerender(
       <SuggestButton projectId={4} day="2026-10-16" onSuggested={latest} onError={vi.fn()} />,
     );
-    await act(async () => resolve([{ source: "linear", lines: ["x"], notice: null }]));
+    await act(async () => resolve({ lines: ["x"], notices: [] }));
     expect(first).not.toHaveBeenCalled();
     expect(latest).toHaveBeenCalledWith("x");
   });
 
   it("drops a reply that arrives after it's gone", async () => {
-    let resolve: (v: Suggestion[]) => void = () => {};
+    let resolve: (v: Suggested) => void = () => {};
     vi.mocked(api.suggestNotes).mockReturnValue(new Promise((r) => (resolve = r)));
     const { onSuggested, button } = renderButton();
     fireEvent.click(button);
     cleanup();
-    await act(async () => resolve([{ source: "linear", lines: ["x"], notice: null }]));
+    await act(async () => resolve({ lines: ["x"], notices: [] }));
     expect(onSuggested).not.toHaveBeenCalled();
   });
 });
