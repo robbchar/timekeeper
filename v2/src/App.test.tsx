@@ -5,7 +5,7 @@ import App from "./App";
 import { localDay } from "./format";
 
 vi.mock("./api", async (importActual) => ({
-  suggestsNotes: (await importActual<typeof import("./api")>()).suggestsNotes,
+  ...(await importActual<typeof import("./api")>()),
   api: {
     snapshot: vi.fn(),
     entries: vi.fn(),
