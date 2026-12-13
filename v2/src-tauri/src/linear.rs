@@ -370,24 +370,15 @@ fn parse_activity(
 }
 
 #[derive(Debug, Serialize, PartialEq)]
-pub struct KeyStatus {
-    pub hint: String,
-}
-
-#[derive(Debug, Serialize, PartialEq)]
 pub struct Connected {
     pub hint: String,
     pub viewer: String,
 }
 
 /// The key's last four characters: the only part of it the UI ever sees.
-fn hint(key: &str) -> String {
+pub(crate) fn hint(key: &str) -> String {
     let chars: Vec<char> = key.chars().collect();
     chars[chars.len().saturating_sub(4)..].iter().collect()
-}
-
-pub fn key_status(secrets: &impl SecretStore) -> Result<Option<KeyStatus>, String> {
-    Ok(secrets.get()?.map(|key| KeyStatus { hint: hint(&key) }))
 }
 
 /// Stores `key` only once Linear accepts it, so a typo never gets saved.
@@ -452,24 +443,12 @@ pub async fn test_connection(
 mod tests {
     use super::*;
 
+    use crate::keychain::{fakes::FakeVault, Vault};
     use std::sync::Mutex;
     use tauri::async_runtime::block_on;
 
-    #[derive(Default)]
-    struct FakeKeychain(Mutex<Option<String>>);
-
-    impl SecretStore for FakeKeychain {
-        fn get(&self) -> Result<Option<String>, String> {
-            Ok(self.0.lock().unwrap().clone())
-        }
-        fn set(&self, secret: &str) -> Result<(), String> {
-            *self.0.lock().unwrap() = Some(secret.into());
-            Ok(())
-        }
-        fn delete(&self) -> Result<(), String> {
-            *self.0.lock().unwrap() = None;
-            Ok(())
-        }
+    fn keychain() -> impl SecretStore {
+        FakeVault::default().entry("linear")
     }
 
     /// Answers every call with `reply` / `activity` and records the keys it was asked about.
@@ -718,7 +697,7 @@ mod tests {
 
     #[test]
     fn save_key_stores_a_key_linear_accepts() {
-        let secrets = FakeKeychain::default();
+        let secrets = keychain();
         let api = FakeLinear::replying(Ok("Robb"));
         let connected = block_on(save_key(&secrets, &api, "  lin_api_abcd1234\n")).unwrap();
         assert_eq!(
@@ -738,7 +717,7 @@ mod tests {
 
     #[test]
     fn save_key_stores_nothing_when_linear_refuses() {
-        let secrets = FakeKeychain::default();
+        let secrets = keychain();
         for reply in [LinearError::Unauthorized, LinearError::Offline("x".into())] {
             let api = FakeLinear::replying(Err(reply.clone()));
             let err = block_on(save_key(&secrets, &api, "lin_api_typo")).unwrap_err();
@@ -775,7 +754,7 @@ mod tests {
 
     #[test]
     fn save_key_refuses_an_empty_key_without_asking_linear() {
-        let secrets = FakeKeychain::default();
+        let secrets = keychain();
         let api = FakeLinear::replying(Ok("Robb"));
         let err = block_on(save_key(&secrets, &api, "   ")).unwrap_err();
         assert_eq!(err, "Paste a Linear API key first.");
@@ -783,21 +762,8 @@ mod tests {
     }
 
     #[test]
-    fn key_status_shows_only_the_hint() {
-        let secrets = FakeKeychain::default();
-        assert_eq!(key_status(&secrets), Ok(None));
-        secrets.set("lin_api_abcd1234").unwrap();
-        assert_eq!(
-            key_status(&secrets),
-            Ok(Some(KeyStatus {
-                hint: "1234".into()
-            }))
-        );
-    }
-
-    #[test]
     fn test_connection_uses_the_saved_key() {
-        let secrets = FakeKeychain::default();
+        let secrets = keychain();
         secrets.set("lin_api_saved").unwrap();
         let api = FakeLinear::replying(Ok("Robb"));
         assert_eq!(block_on(test_connection(&secrets, &api)), Ok("Robb".into()));
@@ -808,7 +774,7 @@ mod tests {
     fn test_connection_without_a_key() {
         let api = FakeLinear::replying(Ok("Robb"));
         assert_eq!(
-            block_on(test_connection(&FakeKeychain::default(), &api)),
+            block_on(test_connection(&keychain(), &api)),
             Err("No Linear API key is saved.".into())
         );
         assert!(api.asked.lock().unwrap().is_empty());
@@ -1125,7 +1091,7 @@ mod tests {
 
     #[test]
     fn fetch_turns_activity_into_tickets() {
-        let secrets = FakeKeychain::default();
+        let secrets = keychain();
         secrets.set("lin_api_saved").unwrap();
         let issue = IssueActivity {
             identifier: "LABS-1".into(),
@@ -1166,7 +1132,7 @@ mod tests {
 
     #[test]
     fn fetch_keeps_the_truncation_notice_apart_from_the_tickets() {
-        let secrets = FakeKeychain::default();
+        let secrets = keychain();
         secrets.set("k").unwrap();
         let api = FakeLinear::with_activity(Ok(Activity {
             issues: vec![],
@@ -1194,7 +1160,7 @@ mod tests {
     fn fetch_without_a_key_asks_nothing() {
         let api = FakeLinear::with_activity(Ok(Activity::default()));
         assert_eq!(
-            block_on(fetch(&FakeKeychain::default(), &api, &day())),
+            block_on(fetch(&keychain(), &api, &day())),
             Err("No Linear API key is saved.".into())
         );
         assert!(api.asked.lock().unwrap().is_empty());
@@ -1202,7 +1168,7 @@ mod tests {
 
     #[test]
     fn fetch_reports_linear_errors_for_the_ui() {
-        let secrets = FakeKeychain::default();
+        let secrets = keychain();
         secrets.set("k").unwrap();
         for e in [
             LinearError::RateLimited,
