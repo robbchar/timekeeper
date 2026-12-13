@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
-import { api, Connected, IntegrationKind } from "../api";
+import { api, Connected, INTEGRATION_LABELS, IntegrationKind } from "../api";
 
 interface Props {
   projectId: number;
+  projectName: string;
   kind: IntegrationKind;
   /** False while the integration can't be verified yet (a GitHub project with no owner). */
   ready: boolean;
@@ -25,7 +26,7 @@ const monthYear = (iso: string) =>
   new Date(iso).toLocaleDateString("en-US", { month: "short", year: "numeric" });
 
 /** One integration's credential. The secret never reaches the UI past the input. */
-export function IntegrationCredential({ projectId, kind, ready, onError }: Props) {
+export function IntegrationCredential({ projectId, projectName, kind, ready, onError }: Props) {
   // `undefined` while loading, `null` when nothing is saved.
   const [hint, setHint] = useState<string | null>();
   const [replacing, setReplacing] = useState(false);
@@ -82,6 +83,7 @@ export function IntegrationCredential({ projectId, kind, ready, onError }: Props
   };
 
   if (hint === undefined) return null;
+  const named = (action: string) => `${action} ${INTEGRATION_LABELS[kind]} for ${projectName}`;
 
   const asking = hint === null || replacing;
   let body;
@@ -98,18 +100,24 @@ export function IntegrationCredential({ projectId, kind, ready, onError }: Props
       >
         <input
           type="password"
-          aria-label={INPUT_LABEL[kind]}
+          aria-label={`${INPUT_LABEL[kind]} for ${projectName}`}
           autoComplete="off"
           spellCheck={false}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
         />
-        <button type="submit" className="btn btn--ghost" disabled={busy || !draft.trim()}>
+        <button
+          type="submit"
+          className="btn btn--ghost"
+          aria-label={named("Save")}
+          disabled={busy || !draft.trim()}
+        >
           {busy ? "Checking…" : "Save"}
         </button>
         {replacing && (
           <button
             type="button"
+            aria-label={named("Cancel")}
             className="btn btn--ghost"
             disabled={busy}
             onClick={() => {
@@ -129,6 +137,7 @@ export function IntegrationCredential({ projectId, kind, ready, onError }: Props
         <span>{`${NOUN[kind]} ••••${hint}`}</span>
         <button
           type="button"
+          aria-label={named("Test")}
           className="btn btn--ghost"
           disabled={busy}
           onClick={() => void test()}
@@ -137,6 +146,7 @@ export function IntegrationCredential({ projectId, kind, ready, onError }: Props
         </button>
         <button
           type="button"
+          aria-label={named("Replace")}
           className="btn btn--ghost"
           disabled={busy}
           onClick={() => {

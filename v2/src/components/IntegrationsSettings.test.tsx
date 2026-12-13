@@ -249,12 +249,42 @@ describe("IntegrationsSettings", () => {
     });
   });
 
+  it("names credential controls by project", async () => {
+    vi.mocked(api.integrationCredentialStatus).mockResolvedValue({ hint: "9f3c" });
+    const second = project(2, "Previvor", [github]);
+    setup([elevate, second]);
+    for (const action of ["Test", "Replace"]) {
+      expect(
+        await screen.findByRole("button", { name: `${action} GitHub for Elevate` }),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: `${action} GitHub for Previvor` }),
+      ).toBeInTheDocument();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Replace GitHub for Previvor" }));
+    expect(screen.getByLabelText("GitHub token for Previvor")).toHaveAttribute("type", "password");
+    expect(screen.getByRole("button", { name: "Save GitHub for Previvor" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel GitHub for Previvor" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("GitHub token for Elevate")).toBeNull();
+  });
+
+  it("moves focus into the removal confirm and back on Cancel", () => {
+    setup();
+    fireEvent.click(screen.getByRole("button", { name: "Remove GitHub from Elevate" }));
+    expect(
+      screen.getByRole("group", { name: "Remove GitHub from Elevate? Its token is deleted too." }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Remove GitHub from Elevate" })).toHaveFocus();
+  });
+
   it("asks for the owner first when a GitHub integration has none", async () => {
     vi.mocked(api.integrationCredentialStatus).mockResolvedValue(null);
     setup([
       project(5, "Fresh", [{ enabled: true, config: { kind: "github", owner: "", repos: [] } }]),
     ]);
     expect(await screen.findByText("Set the owner first.")).toBeInTheDocument();
-    expect(screen.queryByLabelText("GitHub token")).toBeNull();
+    expect(screen.queryByLabelText("GitHub token for Fresh")).toBeNull();
   });
 });

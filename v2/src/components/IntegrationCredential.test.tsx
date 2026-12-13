@@ -22,14 +22,26 @@ const connected = (c: Partial<Connected> = {}): Connected => ({
 const never = <T,>() => new Promise<T>(() => {});
 
 function setup(kind: IntegrationKind, hint: string | null = null, ready = true) {
+  current = kind;
   vi.mocked(api.integrationCredentialStatus).mockResolvedValue(hint === null ? null : { hint });
   const onError = vi.fn();
-  render(<IntegrationCredential projectId={7} kind={kind} ready={ready} onError={onError} />);
+  render(
+    <IntegrationCredential
+      projectId={7}
+      projectName="Elevate"
+      kind={kind}
+      ready={ready}
+      onError={onError}
+    />,
+  );
   return { onError };
 }
 
-const box = (label: string) => screen.findByLabelText(label);
-const button = (name: string) => screen.getByRole("button", { name });
+const box = (label: string) => screen.findByLabelText(`${label} for Elevate`);
+const KIND_NAME = { linear: "Linear", github: "GitHub" };
+let current: IntegrationKind = "github";
+const button = (name: string) =>
+  screen.getByRole("button", { name: `${name} ${KIND_NAME[current]} for Elevate` });
 
 describe("IntegrationCredential", () => {
   beforeEach(() => vi.resetAllMocks());
@@ -51,10 +63,10 @@ describe("IntegrationCredential", () => {
       "github_pat_secret9f3c",
     );
     expect(screen.getByText("Token ••••9f3c")).toBeInTheDocument();
-    expect(screen.queryByLabelText("GitHub token")).toBeNull();
+    expect(screen.queryByLabelText("GitHub token for Elevate")).toBeNull();
     expect(document.body.textContent).not.toContain("github_pat_secret9f3c");
-    expect(screen.getByRole("button", { name: "Test" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Replace" })).toBeInTheDocument();
+    expect(button("Test")).toBeInTheDocument();
+    expect(button("Replace")).toBeInTheDocument();
   });
 
   it("shows when the token expires and any warning", async () => {
@@ -86,7 +98,8 @@ describe("IntegrationCredential", () => {
     setup("linear");
     fireEvent.change(await box("Linear API key"), { target: { value: "k" } });
     fireEvent.click(button("Save"));
-    expect(button("Checking…")).toBeDisabled();
+    expect(button("Save")).toBeDisabled();
+    expect(button("Save")).toHaveTextContent("Checking…");
   });
 
   it("explains which GitHub token to create", async () => {
@@ -101,13 +114,13 @@ describe("IntegrationCredential", () => {
   it("shows a saved Linear key as a hint with Test and Replace", async () => {
     setup("linear", "a1b2");
     expect(await screen.findByText("Key ••••a1b2")).toBeInTheDocument();
-    expect(screen.queryByLabelText("Linear API key")).toBeNull();
+    expect(screen.queryByLabelText("Linear API key for Elevate")).toBeNull();
   });
 
   it("tests a saved credential and shows the outcome", async () => {
     vi.mocked(api.testIntegration).mockResolvedValueOnce(connected());
     setup("github", "9f3c");
-    fireEvent.click(await screen.findByRole("button", { name: "Test" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Test GitHub for Elevate" }));
     expect(await screen.findByText("Connected as robb")).toBeInTheDocument();
     expect(api.testIntegration).toHaveBeenCalledExactlyOnceWith(7, "github");
   });
@@ -115,7 +128,7 @@ describe("IntegrationCredential", () => {
   it("shows a failed test inline", async () => {
     vi.mocked(api.testIntegration).mockRejectedValueOnce("No token is saved.");
     const { onError } = setup("github", "9f3c");
-    fireEvent.click(await screen.findByRole("button", { name: "Test" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Test GitHub for Elevate" }));
     expect(await screen.findByText("No token is saved.")).toBeInTheDocument();
     expect(onError).not.toHaveBeenCalled();
   });
@@ -123,7 +136,7 @@ describe("IntegrationCredential", () => {
   it("goes back to asking when a failed test finds the credential gone", async () => {
     vi.mocked(api.testIntegration).mockRejectedValueOnce("No token is saved.");
     setup("github", "9f3c");
-    fireEvent.click(await screen.findByRole("button", { name: "Test" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Test GitHub for Elevate" }));
     vi.mocked(api.integrationCredentialStatus).mockResolvedValueOnce(null);
     expect(await box("GitHub token")).toBeInTheDocument();
   });
@@ -131,7 +144,7 @@ describe("IntegrationCredential", () => {
   it("replaces a credential, and Cancel keeps the old one", async () => {
     vi.mocked(api.saveIntegrationCredential).mockResolvedValueOnce(connected({ hint: "ffff" }));
     setup("github", "9f3c");
-    fireEvent.click(await screen.findByRole("button", { name: "Replace" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Replace GitHub for Elevate" }));
     fireEvent.click(button("Cancel"));
     expect(screen.getByText("Token ••••9f3c")).toBeInTheDocument();
 
@@ -144,13 +157,21 @@ describe("IntegrationCredential", () => {
   it("asks for the owner first on GitHub", async () => {
     setup("github", null, false);
     expect(await screen.findByText("Set the owner first.")).toBeInTheDocument();
-    expect(screen.queryByLabelText("GitHub token")).toBeNull();
+    expect(screen.queryByLabelText("GitHub token for Elevate")).toBeNull();
   });
 
   it("reports a failed status load and asks for a credential", async () => {
     vi.mocked(api.integrationCredentialStatus).mockRejectedValueOnce("keychain: x");
     const onError = vi.fn();
-    render(<IntegrationCredential projectId={7} kind="linear" ready onError={onError} />);
+    render(
+      <IntegrationCredential
+        projectId={7}
+        projectName="Elevate"
+        kind="linear"
+        ready
+        onError={onError}
+      />,
+    );
     await waitFor(() => expect(onError).toHaveBeenCalledWith("keychain: x"));
     expect(await box("Linear API key")).toBeInTheDocument();
   });

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   api,
   INTEGRATION_LABELS,
@@ -105,6 +105,22 @@ function IntegrationRow({
   const enabled = usePending(integration.enabled);
   const config = usePending(integration.config);
   const [confirming, setConfirming] = useState(false);
+  const removeRef = useRef<HTMLButtonElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+
+  // The Remove button unmounts while confirming: focus Cancel, then bring focus back.
+  useEffect(() => {
+    if (confirming) cancelRef.current?.focus();
+    else if (restoreFocus.current) {
+      restoreFocus.current = false;
+      removeRef.current?.focus();
+    }
+  }, [confirming]);
+  const closeConfirm = () => {
+    restoreFocus.current = true;
+    setConfirming(false);
+  };
 
   const toggle = async (on: boolean) => {
     enabled.hold(on);
@@ -134,13 +150,14 @@ function IntegrationRow({
     try {
       await api.removeIntegration(project.id, kind);
     } catch (err) {
-      setConfirming(false);
+      closeConfirm();
       onError(err);
       return;
     }
     void onChanged();
   };
 
+  const question = `Remove ${label} from ${project.name}? Its token is deleted too.`;
   const shown = config.shown;
   return (
     <div className="integration" role="group" aria-label={`${label} for ${project.name}`}>
@@ -196,17 +213,18 @@ function IntegrationRow({
       )}
       <IntegrationCredential
         projectId={project.id}
+        projectName={project.name}
         kind={kind}
         ready={shown.kind === "linear" || shown.owner !== ""}
         onError={onError}
       />
       {confirming ? (
-        <span className="integration__confirm" role="group" aria-label="Confirm removal">
-          <span>{`Remove ${label} from ${project.name}? Its token is deleted too.`}</span>
+        <span className="integration__confirm" role="group" aria-label={question}>
+          <span>{question}</span>
           <button type="button" className="btn btn--ghost" onClick={() => void remove()}>
             Remove
           </button>
-          <button type="button" className="btn btn--ghost" onClick={() => setConfirming(false)}>
+          <button ref={cancelRef} type="button" className="btn btn--ghost" onClick={closeConfirm}>
             Cancel
           </button>
         </span>
@@ -214,6 +232,7 @@ function IntegrationRow({
         <button
           type="button"
           className="btn btn--ghost"
+          ref={removeRef}
           aria-label={`Remove ${label} from ${project.name}`}
           onClick={() => setConfirming(true)}
         >
