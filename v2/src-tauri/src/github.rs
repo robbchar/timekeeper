@@ -32,6 +32,8 @@ pub enum GitHubError {
         owner: String,
         repo: Option<String>,
     },
+    /// The token sees the repos but lacks the Pull requests permission.
+    NoPullRequestAccess,
     GitHub(String),
     Unexpected(u16),
     /// The HTTP client couldn't be built at startup (e.g. TLS or proxy setup failed).
@@ -62,6 +64,9 @@ impl std::fmt::Display for GitHubError {
                      may block fine-grained tokens, or the owner may be misspelled."
                 )
             }
+            Self::NoPullRequestAccess => f.write_str(
+                "This token can't read pull requests. Give it Pull requests: Read-only access.",
+            ),
             Self::GitHub(message) => write!(f, "GitHub returned an error: {message}"),
             Self::Unexpected(status) => {
                 write!(f, "Unexpected response from GitHub (HTTP {status}).")
@@ -107,7 +112,7 @@ pub struct GitHubActivity {
 }
 
 pub trait GitHubApi {
-    /// The token's login, once GitHub shows it can see `owner` and every listed repo.
+    /// The token's login, once GitHub shows it can see `owner` and every listed repo, and read PRs.
     fn verify(
         &self,
         token: &str,
@@ -244,6 +249,9 @@ fn reply_data(reply: &Reply) -> Result<Value, GitHubError> {
     if rate_limited || (!errors.is_empty() && reply.throttled()) {
         return Err(GitHubError::RateLimited);
     }
+    if errors.iter().any(refuses_pull_requests) {
+        return Err(GitHubError::NoPullRequestAccess);
+    }
     // An owner or repo the token can't see is a null beside a NOT_FOUND error; callers read the null.
     if let Some(error) = errors.iter().find(|e| e["type"] != "NOT_FOUND") {
         return Err(match error["message"].as_str() {
@@ -255,6 +263,19 @@ fn reply_data(reply: &Reply) -> Result<Value, GitHubError> {
         data @ Value::Object(_) if reply.status == 200 => Ok(data),
         _ => Err(GitHubError::Unexpected(reply.status)),
     }
+}
+
+/// A token without the Pull requests permission is refused on the field, e.g.
+/// `Resource not accessible by personal access token` at `r0.pullRequests`.
+fn refuses_pull_requests(error: &Value) -> bool {
+    let refused = error["type"] == "FORBIDDEN"
+        || error["message"]
+            .as_str()
+            .is_some_and(|m| m.starts_with("Resource not accessible"));
+    let on_pull_requests = error["path"]
+        .as_array()
+        .is_some_and(|path| path.iter().any(|step| step == "pullRequests"));
+    refused && on_pull_requests
 }
 
 /// Whether the owner is an organization (`org:`) or a user (`user:`) in search.
@@ -273,21 +294,24 @@ struct Check {
 }
 
 /// The viewer, the owner with a count of its private repos, and each listed repo by name.
+/// Each repo also counts its PRs, so a token without the Pull requests permission is refused.
 fn check_body(owner: &str, repos: &[String]) -> Value {
+    // GitHub wants `first` within 1–100 even when only `totalCount` is read.
+    const PULLS: &str = "pullRequests(first: 1) { totalCount }";
     let mut params = String::from("$owner: String!");
-    let mut fields = String::from(
-        "viewer { login }
-  repositoryOwner(login: $owner) {
+    let mut fields = format!(
+        "viewer {{ login }}
+  repositoryOwner(login: $owner) {{
     __typename
-    repositories(privacy: PRIVATE, first: 1) { totalCount }
-  }",
+    repositories(privacy: PRIVATE, first: 1) {{ totalCount nodes {{ {PULLS} }} }}
+  }}"
     );
     let mut variables = serde_json::Map::new();
     variables.insert("owner".into(), owner.into());
     for (i, repo) in repos.iter().enumerate() {
         // Names travel as variables, so nothing typed in Settings becomes query text.
         params += &format!(", $r{i}: String!");
-        fields += &format!("\n  r{i}: repository(owner: $owner, name: $r{i}) {{ name }}");
+        fields += &format!("\n  r{i}: repository(owner: $owner, name: $r{i}) {{ name {PULLS} }}");
         variables.insert(format!("r{i}"), repo.as_str().into());
     }
     json!({
@@ -363,7 +387,8 @@ fn search_string(query: &PrQuery, scope: Scope, who: &str) -> String {
 }
 
 // Search filters on update time only; `role` confirms the viewer's own events from these.
-// Within GitHub's limits (`first`/`last` ≤ 100): about 5,000 nodes and one point per page.
+// `last:` keeps the newest events on a long PR. Within GitHub's limits (`first`/`last` ≤ 100):
+// about 6,000 nodes and one point per page.
 const SEARCH_QUERY: &str = "query Search($q: String!, $login: String!, $after: String) {
   search(type: ISSUE, query: $q, first: 20, after: $after) {
     pageInfo { hasNextPage endCursor }
@@ -372,7 +397,7 @@ const SEARCH_QUERY: &str = "query Search($q: String!, $login: String!, $after: S
         number title headRefName mergedAt
         author { login }
         repository { name owner { login } }
-        reviews(author: $login, first: 50) { nodes { submittedAt } }
+        reviews(author: $login, last: 100) { nodes { submittedAt } }
         comments(last: 100) { nodes { author { login } createdAt } }
         commits(last: 100) { nodes { commit { authoredDate author { user { login } } } } }
       }
@@ -909,7 +934,8 @@ mod tests {
         );
         let query = body["query"].as_str().unwrap();
         assert!(query.contains("search(type: ISSUE, query: $q, first: 20, after: $after)"));
-        assert!(query.contains("reviews(author: $login, first: 50)"));
+        // Newest first: the viewer's reviews in the window are the latest ones on a long PR.
+        assert!(query.contains("reviews(author: $login, last: 100)"));
     }
 
     #[test]
@@ -1020,8 +1046,72 @@ mod tests {
         let query = body["query"].as_str().unwrap();
         assert!(query.starts_with("query Check($owner: String!, $r0: String!, $r1: String!)"));
         assert!(query.contains("repositoryOwner(login: $owner)"));
-        assert!(query.contains("repositories(privacy: PRIVATE, first: 1) { totalCount }"));
-        assert!(query.contains("r1: repository(owner: $owner, name: $r1) { name }"));
+        assert!(query.contains(
+            "repositories(privacy: PRIVATE, first: 1) { totalCount nodes { pullRequests(first: 1) { totalCount } } }"
+        ));
+        assert!(query.contains(
+            "r1: repository(owner: $owner, name: $r1) { name pullRequests(first: 1) { totalCount } }"
+        ));
+    }
+
+    /// GitHub's refusal of a field the token has no permission for, at `path`.
+    fn forbidden(path: Value) -> Value {
+        json!([{
+            "type": "FORBIDDEN",
+            "path": path,
+            "message": "Resource not accessible by personal access token",
+        }])
+    }
+
+    #[test]
+    fn verify_reports_a_token_without_pull_request_access() {
+        // A listed repo: its PR probe is refused, nulling the alias.
+        let mut listed = check_data("Organization", 2);
+        listed["data"]["r0"] = Value::Null;
+        listed["errors"] = forbidden(json!(["r0", "pullRequests"]));
+        assert_eq!(
+            parse_verify(&ok(listed), "acme-co", &repos(&["web"])),
+            Err(GitHubError::NoPullRequestAccess)
+        );
+        // No repos listed: the probe on the owner's first private repo is refused.
+        let mut unlisted = check_data("Organization", 2);
+        unlisted["data"]["repositoryOwner"]["repositories"]["nodes"] = json!([null]);
+        unlisted["errors"] = json!([{
+            "path": ["repositoryOwner", "repositories", "nodes", 0, "pullRequests"],
+            "message": "Resource not accessible by personal access token",
+        }]);
+        assert_eq!(
+            parse_verify(&ok(unlisted), "acme-co", &[]),
+            Err(GitHubError::NoPullRequestAccess)
+        );
+        // Refused elsewhere is GitHub's own error, not a PR permission.
+        let mut elsewhere = check_data("Organization", 2);
+        elsewhere["errors"] = forbidden(json!(["viewer"]));
+        assert_eq!(
+            parse_verify(&ok(elsewhere), "acme-co", &[]),
+            Err(GitHubError::GitHub(
+                "Resource not accessible by personal access token".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn activity_stops_at_a_token_without_pull_request_access() {
+        let mut refused = check_data("Organization", 2);
+        refused["data"]["repositoryOwner"]["repositories"]["nodes"] = json!([null]);
+        refused["errors"] = forbidden(json!([
+            "repositoryOwner",
+            "repositories",
+            "nodes",
+            0,
+            "pullRequests"
+        ]));
+        let canned = Canned::new(refused, vec![], vec![]);
+        assert_eq!(
+            block_on(gather(|body| canned.post(body), &q(&[]))),
+            Err(GitHubError::NoPullRequestAccess)
+        );
+        assert!(canned.searches().is_empty());
     }
 
     #[test]
@@ -1194,6 +1284,10 @@ mod tests {
         assert_eq!(
             GitHubError::Setup("no TLS".into()).to_string(),
             "Couldn't set up the connection to GitHub: no TLS"
+        );
+        assert_eq!(
+            GitHubError::NoPullRequestAccess.to_string(),
+            "This token can't read pull requests. Give it Pull requests: Read-only access."
         );
     }
 
