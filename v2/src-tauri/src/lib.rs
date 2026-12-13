@@ -1,6 +1,7 @@
 //! Tauri shell: wires `timekeeper-core` to a tray icon and the web UI.
 //! Everything about the data lives in the core crate; this file only adapts it.
 
+mod evidence;
 mod idle;
 mod keychain;
 mod linear;
