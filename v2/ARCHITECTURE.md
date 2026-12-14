@@ -187,8 +187,8 @@ runs and doesn't hold the store lock. It writes to `<name>.partial` and renames 
 failed write never leaves a file that looks like a backup. The shell picks the path,
 `<Documents>/TimeKeeper backups/timekeeper-<local date>_<time with ms>.db`, outside the app data dir
 so the uninstaller's "delete app data" option leaves backups alone. An existing file is never
-overwritten. With `TK_DATA_DIR` set (debug only), the backups folder is `<data dir>/backups`
-instead, so smoke runs never write to the real one.
+overwritten. Debug builds use `<data dir>/backups` instead, so dev and smoke runs never write to the
+real one.
 
 Two kinds of backup are automatic, in the same folder:
 
@@ -268,8 +268,8 @@ Nothing is ever written to either.
   refuses the database with `SchemaTooNew` instead of failing to read a kind it doesn't know.
 - **Credentials** are one token per (project, kind) in Windows Credential Manager, or the Secret
   Service (GNOME Keyring, KWallet) on Linux: service `dev.cathedraltree.timekeeper`, user
-  `integration-<projectId>-<kind>` (with a `-dev` suffix in debug builds, so `tauri dev` never
-  touches the installed app's entries). They are never in SQLite, settings or backups, and never
+  `integration-<projectId>-<kind>` (debug builds use service `dev.cathedraltree.timekeeper.dev` and
+  a `-dev` user suffix, so `tauri dev` never touches the installed app's entries). They are never in SQLite, settings or backups, and never
   reach the webview: the UI gets only the last four characters, the account name, the expiry and a
   warning. Entries outlive the database, so `add_integration` first deletes any entry left for that
   (project, kind) (a failed delete aborts the add): a new integration never inherits a secret from
@@ -363,7 +363,8 @@ Nothing is ever written to either.
 - **Quitting stops the timer** at that moment, so the timer never runs while the app is closed.
   Idle time is kept, as if the prompt were answered Keep.
 - **Single instance.** Launching again shows the existing window, unless that launch passed
-  `--hidden`.
+  `--hidden`. The lock is keyed by the identifier, so a debug build never hands off to an installed
+  release build.
 - **Hidden start.** The window is created hidden (`visible: false`) and shown during setup, unless
   the app was launched with `--hidden`, as the login entry does.
 - **Indicators.** While timing, the tray icon gets a red dot. On Windows the taskbar button gets an
@@ -372,6 +373,10 @@ Nothing is ever written to either.
 - **Tray changes reach the UI** through the `timer-changed` event, which `api.onTimerChanged`
   subscribes to.
 - The database lives at `<app data dir>/timekeeper.db` (identifier `dev.cathedraltree.timekeeper`).
+- **Debug builds run beside the installed app.** `for_debug` in `lib.rs` appends `.dev` to the
+  identifier before the app is built. That moves the data dir, WebView2 profile, keychain service
+  and single-instance lock away from the release build's. It also adds "(dev)" to the window
+  title, and `APP_NAME` does the same for the tray.
 
 ## Debug overrides
 
@@ -380,7 +385,7 @@ them. An invalid value fails startup instead of being ignored.
 
 | Variable              | Replaces                                         |
 | --------------------- | ------------------------------------------------ |
-| `TK_DATA_DIR`         | the app data dir, and puts backups in `backups/` |
+| `TK_DATA_DIR`         | the app data dir; backups follow, in `backups/`  |
 | `TK_V1_IMPORT_DB`     | the v1 database both imports read                |
 | `TK_HEARTBEAT_SECS`   | the 30-second heartbeat interval                 |
 | `TK_STALE_AFTER_SECS` | the two-minute stale window `recover_stale` uses |
@@ -389,4 +394,5 @@ them. An invalid value fails startup instead of being ignored.
 They exist for `scripts/smoke-windows.ts`, apart from `TK_IDLE_SECS`, which is for trying the idle
 prompt by hand. `TK_DATA_DIR` doesn't move WebView2's profile; the
 script sets `WEBVIEW2_USER_DATA_FOLDER` for that. Single instance is keyed by the app identifier, not the
-data dir, so an overridden run still hands off to any other running v2.
+data dir, so an overridden run still hands off to any other running debug build. It never hands off
+to an installed release build.

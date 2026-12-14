@@ -42,6 +42,12 @@ const UI_SETTINGS: &[&str] = &[
 const DB_FILE: &str = "timekeeper.db";
 /// Release builds have no console, so panics and background failures go here, in the data dir.
 const LOG_FILE: &str = "panic.log";
+/// The tray's name for the app; a debug build can run beside the installed one, so it says so.
+const APP_NAME: &str = if cfg!(debug_assertions) {
+    "TimeKeeper (dev)"
+} else {
+    "TimeKeeper"
+};
 /// The local time in backup file names; milliseconds, so a quick second backup gets its own file.
 const BACKUP_TIME: &str = "%Y-%m-%d_%H%M%S%.3f";
 /// Daily automatic backups kept; older ones are deleted.
@@ -564,14 +570,33 @@ fn backup_now(state: State<AppState>) -> Result<String, String> {
 }
 
 /// Under Documents, outside the app data dir, so uninstalling with "delete app data" doesn't take
-/// the backups too. Beside an overridden data dir instead, so smoke runs never touch the real ones.
+/// the backups too. Debug builds keep theirs beside their own data, so they never touch the real ones.
 fn backups_dir(
-    data_dir_override: Option<&Path>,
+    data_dir: Result<PathBuf, String>,
+    debug: bool,
     documents: Result<PathBuf, String>,
 ) -> Result<PathBuf, String> {
+    if debug {
+        data_dir.map(|d| d.join("backups"))
+    } else {
+        documents.map(|d| d.join("TimeKeeper backups"))
+    }
+}
+
+/// `TK_DATA_DIR` if set, else the per-user app data dir.
+fn data_dir(app: &AppHandle, data_dir_override: Option<&Path>) -> Result<PathBuf, String> {
     match data_dir_override {
-        Some(dir) => Ok(dir.join("backups")),
-        None => documents.map(|d| d.join("TimeKeeper backups")),
+        Some(dir) => Ok(dir.to_path_buf()),
+        None => app.path().app_data_dir().map_err(err),
+    }
+}
+
+/// Debug builds get their own identifier, so they run beside the installed app: their own
+/// single-instance lock, data dir, WebView2 profile and keychain service.
+fn for_debug(config: &mut tauri::Config) {
+    config.identifier.push_str(".dev");
+    for window in &mut config.app.windows {
+        window.title.push_str(" (dev)");
     }
 }
 
@@ -648,7 +673,7 @@ fn refresh_tray(app: &AppHandle, status: &Status) {
     };
     let _ = h.status_item.set_text(&label);
     let _ = h.toggle_item.set_text(toggle);
-    let _ = h.tray.set_tooltip(Some(format!("TimeKeeper — {label}")));
+    let _ = h.tray.set_tooltip(Some(format!("{APP_NAME} — {label}")));
 
     let mark = match (&status.running, asking) {
         (None, _) => TrayMark::None,
@@ -860,7 +885,7 @@ fn build_tray(app: &AppHandle) -> tauri::Result<TrayHandles> {
 
     let tray = TrayIconBuilder::with_id("main")
         .icon(idle_icon.clone())
-        .tooltip("TimeKeeper")
+        .tooltip(APP_NAME)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
@@ -1098,10 +1123,7 @@ fn open_store(
     v1_db: &Path,
     backups: &Result<PathBuf, String>,
 ) -> Result<(Store, Startup, PathBuf), Box<dyn std::error::Error>> {
-    let dir = match &overrides.data_dir {
-        Some(dir) => dir.clone(),
-        None => app.path().app_data_dir()?,
-    };
+    let dir = data_dir(app, overrides.data_dir.as_deref())?;
     std::fs::create_dir_all(&dir)?;
     log_panics_to(dir.join(LOG_FILE));
     let mut store = Store::open_with_backup(&dir.join(DB_FILE), || {
@@ -1134,7 +1156,8 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let overrides = Overrides::from_env()?;
     let v1_db = v1_db_path(&handle, &overrides)?;
     let backups = backups_dir(
-        overrides.data_dir.as_deref(),
+        data_dir(&handle, overrides.data_dir.as_deref()),
+        cfg!(debug_assertions),
         handle.path().document_dir().map_err(err),
     );
     let (store, startup, data_dir) = open_store(&handle, &overrides, &v1_db, &backups)?;
@@ -1179,12 +1202,10 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 /// where the data and backups are, before Tauri ends the app.
 fn startup_failed(app: &AppHandle, error: &dyn std::error::Error) {
     let data_dir_override = Overrides::from_env().ok().and_then(|o| o.data_dir);
-    let data = match &data_dir_override {
-        Some(dir) => Ok(dir.clone()),
-        None => app.path().app_data_dir().map_err(err),
-    };
+    let data = data_dir(app, data_dir_override.as_deref());
     let backups = backups_dir(
-        data_dir_override.as_deref(),
+        data.clone(),
+        cfg!(debug_assertions),
         app.path().document_dir().map_err(err),
     );
     let shown = |p: &Result<PathBuf, String>| match p {
@@ -1229,6 +1250,10 @@ fn show_error(title: &str, message: &str) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let mut context = tauri::generate_context!();
+    if cfg!(debug_assertions) {
+        for_debug(context.config_mut());
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // A login launch while already running leaves the window as it is. Before setup has
@@ -1276,7 +1301,7 @@ pub fn run() {
             remove_integration,
             suggest_notes
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("error while running TimeKeeper");
 }
 
@@ -1299,18 +1324,35 @@ mod tests {
     }
 
     #[test]
-    fn backups_go_to_documents_unless_the_data_dir_is_overridden() {
+    fn release_backups_go_to_documents_and_debug_backups_beside_the_data() {
         let docs = PathBuf::from("C:/Users/me/Documents");
+        let data = PathBuf::from("C:/Users/me/AppData/Roaming/dev.cathedraltree.timekeeper.dev");
         assert_eq!(
-            backups_dir(None, Ok(docs.clone())),
+            backups_dir(Ok(data.clone()), false, Ok(docs.clone())),
             Ok(docs.join("TimeKeeper backups"))
         );
-        let temp = PathBuf::from("C:/Temp/tk-smoke");
-        assert_eq!(backups_dir(Some(&temp), Ok(docs)), Ok(temp.join("backups")));
         assert_eq!(
-            backups_dir(Some(&temp), Err("no Documents".into())),
-            Ok(temp.join("backups"))
+            backups_dir(Err("no app data".into()), false, Ok(docs.clone())),
+            Ok(docs.join("TimeKeeper backups"))
         );
+        assert_eq!(
+            backups_dir(Ok(data.clone()), true, Ok(docs)),
+            Ok(data.join("backups"))
+        );
+        assert_eq!(
+            backups_dir(Ok(data.clone()), true, Err("no Documents".into())),
+            Ok(data.join("backups"))
+        );
+    }
+
+    #[test]
+    fn debug_builds_get_their_own_identifier_and_window_title() {
+        let mut config: tauri::Config =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(config.identifier, "dev.cathedraltree.timekeeper");
+        for_debug(&mut config);
+        assert_eq!(config.identifier, "dev.cathedraltree.timekeeper.dev");
+        assert_eq!(config.app.windows[0].title, "TimeKeeper (dev)");
     }
 
     fn pixel(img: &Image<'_>, x: u32, y: u32) -> [u8; 4] {
