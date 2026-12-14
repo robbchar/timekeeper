@@ -98,7 +98,8 @@ The Rust version is pinned in `rust-toolchain.toml`; bump it deliberately.
 
 On Windows, `npm run smoke:windows` builds a debug exe and runs it against temp data dirs: first-run
 import (once, v1 untouched), single instance, and crash recovery with a hard kill. It takes about
-20 seconds after the build. Quit any running v2 first, or single instance hands every launch to it.
+20 seconds after the build. An installed v2 can stay open, because debug builds have their own
+identifier. Quit any `tauri dev` run first, or single instance hands every launch to it.
 It isn't in CI. The tray, badge, window, copy buttons and duration editor still need a manual look. The
 [debug overrides](ARCHITECTURE.md#debug-overrides) it relies on are debug-only.
 

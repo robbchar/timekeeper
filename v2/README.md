@@ -31,6 +31,11 @@ npm install
 npm run tauri dev      # first build takes a few minutes; later ones are fast
 ```
 
+Debug builds (`tauri dev` and the smoke test) use the identifier `dev.cathedraltree.timekeeper.dev`,
+so they run beside an installed v2 without touching it. They have their own database, which imports
+v1 on first launch, their own keychain entries, and backups in that data folder's `backups`. The
+window title and tray say "(dev)".
+
 On Windows, `npm run tauri build` produces the installer, `target/release/bundle/nsis/TimeKeeper v2_<version>_x64-setup.exe`.
 The installer is Windows-only: `bundle.targets` is `nsis`, so other platforms get no bundle.
 
