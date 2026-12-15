@@ -141,7 +141,12 @@ and open <http://localhost:1420>.
   an optional team key (e.g. `LABS`); GitHub takes an owner (the client org or your user account)
   and, optionally, repo names. Each has its own token, checked before it is saved: Linear's key must
   be accepted, and GitHub's fine-grained token must see the owner and its repos and have
-  **Pull requests: Read-only**. Test shows when a GitHub token expires.
+  **Pull requests: Read-only** and **Contents: Read-only**. Contents covers a PR's commits; the app
+  reads only who wrote each commit and when, never code. Test shows when a GitHub token expires.
+  To fill in the token form, open
+  `https://github.com/settings/personal-access-tokens/new?target_name=<org>&pull_requests=read&contents=read`,
+  then set Repository access to all or selected repos. Repository permissions don't appear while
+  it's on public repos only.
 - For projects with an integration on, **Suggest** under the timer's notes and under each day's
   entry appends lines for that day. Linear gives one line per label (or project, for unlabelled
   issues) with the keys of the issues you moved, commented on or had a PR change on, e.g.

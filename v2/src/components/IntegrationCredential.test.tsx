@@ -108,7 +108,7 @@ describe("IntegrationCredential", () => {
     setup("github");
     await box("GitHub token");
     expect(
-      screen.getByText(/with this org as resource owner and Pull requests: Read-only at/),
+      screen.getByText(/all or selected repos, and Pull requests and Contents: Read-only at/),
     ).toBeInTheDocument();
     expect(screen.getByText("github.com/settings/personal-access-tokens/new").tagName).toBe("CODE");
   });

@@ -290,17 +290,23 @@ Nothing is ever written to either.
   service accepts it; `test_integration` repeats the check with the stored one.
   - Linear asks for `{ viewer { name } }`.
   - GitHub confirms the token's user, that it can see `owner`, that each listed repo is visible,
-    and that it can read pull requests (probing each listed repo, or the owner's first private
-    repo when none are listed). Failures name the likely causes: the org still has to approve the
-    token, it blocks fine-grained tokens, or the owner is misspelled; a token without Pull requests
-    access gets "This token can't read pull requests. Give it Pull requests: Read-only access."
+    and that it can read pull requests and one PR's first commit (probing each listed repo, or the
+    owner's first private repo when none are listed). Failures name the likely causes: the org
+    still has to approve the token, it blocks fine-grained tokens, or the owner is misspelled. A
+    token without Pull requests access gets "This token can't read pull requests. Give it Pull
+    requests: Read-only access." Without Contents, GitHub refuses a PR's commit nodes, and the token
+    gets "This token can't read commits. Give it Contents: Read-only access." A probed repo with
+    no PRs can't show that, so Suggest reports it instead. Any other refused field is reported
+    with its path, e.g. `(at search.nodes.0.repository)`.
     With no repos listed and no private repo visible, Save still succeeds (a client with only
     public repos works) but shows a warning, since a token awaiting approval reads only public
     resources. Save and Test show the token's expiry from GitHub's reply; it isn't stored.
 - **Two endpoints.** `linear.rs` POSTs to `https://api.linear.app/graphql` with
   `Authorization: <key>` (no `Bearer`); `github.rs` POSTs to `https://api.github.com/graphql` with a
-  bearer token (github.com only, fine-grained token, Pull requests: Read-only). Both time out after
-  15 s. Nothing else in the app uses the network.
+  bearer token (github.com only, fine-grained token, Pull requests and Contents: Read-only). Both
+  time out after 15 s. Nothing else in the app uses the network. Both only query; nothing is
+  written, and GitHub's Contents permission is used only for commit authors and dates, never for
+  file contents.
 - **Suggest** (`suggest_notes`, on demand only) takes a project and a local day, runs every enabled
   integration at the same time, merges what they found and returns `{ lines, notices }`. The UI
   appends the lines to the notes and never replaces them.

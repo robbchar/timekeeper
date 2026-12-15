@@ -166,8 +166,9 @@ export function IntegrationCredential({ projectId, projectName, kind, ready, onE
       {body}
       {asking && ready && kind === "github" && (
         <p className="panel__hint">
-          Create a fine-grained token with this org as resource owner and Pull requests: Read-only
-          at <code>github.com/settings/personal-access-tokens/new</code>
+          Create a fine-grained token with this org as resource owner, repository access set to all
+          or selected repos, and Pull requests and Contents: Read-only at{" "}
+          <code>github.com/settings/personal-access-tokens/new</code>
         </p>
       )}
       {outcome && (

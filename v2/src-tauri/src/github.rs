@@ -32,6 +32,8 @@ pub enum GitHubError {
     },
     /// The token sees the repos but lacks the Pull requests permission.
     NoPullRequestAccess,
+    /// The token reads pull requests but not their commits, which need the Contents permission.
+    NoContentsAccess,
     GitHub(String),
     Unexpected(u16),
     /// The HTTP client couldn't be built at startup (e.g. TLS or proxy setup failed).
@@ -65,6 +67,9 @@ impl std::fmt::Display for GitHubError {
             Self::NoPullRequestAccess => f.write_str(
                 "This token can't read pull requests. Give it Pull requests: Read-only access.",
             ),
+            Self::NoContentsAccess => {
+                f.write_str("This token can't read commits. Give it Contents: Read-only access.")
+            }
             Self::GitHub(message) => write!(f, "GitHub returned an error: {message}"),
             Self::Unexpected(status) => {
                 write!(f, "Unexpected response from GitHub (HTTP {status}).")
@@ -247,13 +252,19 @@ fn reply_data(reply: &Reply) -> Result<Value, GitHubError> {
     if rate_limited || (!errors.is_empty() && reply.throttled()) {
         return Err(GitHubError::RateLimited);
     }
-    if errors.iter().any(refuses_pull_requests) {
-        return Err(GitHubError::NoPullRequestAccess);
+    // Pull requests first: without it, GitHub never gets as far as the commits.
+    let missing: Vec<GitHubError> = errors.iter().filter_map(missing_permission).collect();
+    if let Some(error) = missing
+        .iter()
+        .find(|e| **e == GitHubError::NoPullRequestAccess)
+        .or(missing.first())
+    {
+        return Err(error.clone());
     }
     // An owner or repo the token can't see is a null beside a NOT_FOUND error; callers read the null.
     if let Some(error) = errors.iter().find(|e| e["type"] != "NOT_FOUND") {
         return Err(match error["message"].as_str() {
-            Some(message) => GitHubError::GitHub(message.into()),
+            Some(message) => GitHubError::GitHub(at_path(message, &error["path"])),
             None => GitHubError::Unexpected(reply.status),
         });
     }
@@ -263,17 +274,48 @@ fn reply_data(reply: &Reply) -> Result<Value, GitHubError> {
     }
 }
 
-/// A token without the Pull requests permission is refused on the field, e.g.
-/// `Resource not accessible by personal access token` at `r0.pullRequests`.
-fn refuses_pull_requests(error: &Value) -> bool {
+/// Names the field GitHub refused, e.g. `… (at search.nodes.0.commits)`, so a missing permission
+/// can be traced.
+fn at_path(message: &str, path: &Value) -> String {
+    let steps: Vec<String> = path
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
+        .iter()
+        .map(|step| match step {
+            Value::String(name) => name.clone(),
+            other => other.to_string(),
+        })
+        .collect();
+    if steps.is_empty() {
+        message.into()
+    } else {
+        format!("{message} (at {})", steps.join("."))
+    }
+}
+
+/// The permission a refusal points at. GitHub refuses the field, e.g. `Resource not accessible by
+/// personal access token` at `r0.pullRequests` without Pull requests, or at
+/// `search.nodes.0.commits.nodes.0` without Contents (a PR's commits are repository contents).
+fn missing_permission(error: &Value) -> Option<GitHubError> {
     let refused = error["type"] == "FORBIDDEN"
         || error["message"]
             .as_str()
             .is_some_and(|m| m.starts_with("Resource not accessible"));
-    let on_pull_requests = error["path"]
+    let path = error["path"]
         .as_array()
-        .is_some_and(|path| path.iter().any(|step| step == "pullRequests"));
-    refused && on_pull_requests
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let on = |field: &str| path.iter().any(|step| step == field);
+    if !refused {
+        None
+    } else if on("commits") {
+        Some(GitHubError::NoContentsAccess)
+    } else if on("pullRequests") {
+        Some(GitHubError::NoPullRequestAccess)
+    } else {
+        None
+    }
 }
 
 /// Whether the owner is an organization (`org:`) or a user (`user:`) in search.
@@ -292,10 +334,12 @@ struct Check {
 }
 
 /// The viewer, the owner with a count of its private repos, and each listed repo by name.
-/// Each repo also counts its PRs, so a token without the Pull requests permission is refused.
+/// Each repo also counts its PRs and reads one PR's first commit, so a token without the Pull
+/// requests or Contents permission is refused. A repo with no PRs can't show a missing Contents;
+/// Suggest names it then.
 fn check_body(owner: &str, repos: &[String]) -> Value {
     // GitHub wants `first` within 1–100 even when only `totalCount` is read.
-    const PULLS: &str = "pullRequests(first: 1) { totalCount }";
+    const PULLS: &str = "pullRequests(first: 1) { totalCount nodes { commits(first: 1) { nodes { commit { oid } } } } }";
     let mut params = String::from("$owner: String!");
     let mut fields = format!(
         "viewer {{ login }}
@@ -1075,12 +1119,13 @@ mod tests {
         let query = body["query"].as_str().unwrap();
         assert!(query.starts_with("query Check($owner: String!, $r0: String!, $r1: String!)"));
         assert!(query.contains("repositoryOwner(login: $owner)"));
-        assert!(query.contains(
-            "repositories(privacy: PRIVATE, first: 1) { totalCount nodes { pullRequests(first: 1) { totalCount } } }"
-        ));
-        assert!(query.contains(
-            "r1: repository(owner: $owner, name: $r1) { name pullRequests(first: 1) { totalCount } }"
-        ));
+        let pulls = "pullRequests(first: 1) { totalCount nodes { commits(first: 1) { nodes { commit { oid } } } } }";
+        assert!(query.contains(&format!(
+            "repositories(privacy: PRIVATE, first: 1) {{ totalCount nodes {{ {pulls} }} }}"
+        )));
+        assert!(query.contains(&format!(
+            "r1: repository(owner: $owner, name: $r1) {{ name {pulls} }}"
+        )));
     }
 
     /// GitHub's refusal of a field the token has no permission for, at `path`.
@@ -1119,8 +1164,48 @@ mod tests {
         assert_eq!(
             parse_verify(&ok(elsewhere), "acme-co", &[]),
             Err(GitHubError::GitHub(
-                "Resource not accessible by personal access token".into()
+                "Resource not accessible by personal access token (at viewer)".into()
             ))
+        );
+    }
+
+    #[test]
+    fn a_token_without_contents_is_named_on_save_and_on_suggest() {
+        // Save: the probe reads one PR's first commit, and GitHub refuses the commit node.
+        let commit_probe = json!([
+            "repositoryOwner",
+            "repositories",
+            "nodes",
+            0,
+            "pullRequests",
+            "nodes",
+            0,
+            "commits",
+            "nodes",
+            0
+        ]);
+        let mut probe = check_data("Organization", 2);
+        probe["errors"] = forbidden(commit_probe.clone());
+        assert_eq!(
+            parse_verify(&ok(probe), "acme-co", &[]),
+            Err(GitHubError::NoContentsAccess)
+        );
+        // Suggest: refused the same way on a found PR's commits.
+        let mut page = search_data(vec![], None);
+        page["errors"] = forbidden(json!(["search", "nodes", 0, "commits", "nodes", 0]));
+        assert_eq!(
+            parse_search(&ok(page), ROBB, &q(&[])).err(),
+            Some(GitHubError::NoContentsAccess)
+        );
+        // Missing Pull requests too: that one is named first.
+        let mut both = check_data("Organization", 2);
+        both["errors"] = json!([
+            forbidden(commit_probe)[0].clone(),
+            forbidden(json!(["r0", "pullRequests"]))[0].clone()
+        ]);
+        assert_eq!(
+            parse_verify(&ok(both), "acme-co", &[]),
+            Err(GitHubError::NoPullRequestAccess)
         );
     }
 
@@ -1270,6 +1355,15 @@ mod tests {
             data(reply_with(200, &[], forbidden)),
             Some(GitHubError::GitHub(
                 "Resource not accessible by personal access token".into()
+            ))
+        );
+        // The refused field is named, so a missing permission can be traced.
+        let on_field = r#"{"data":{"search":null},"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by personal access token","path":["search","nodes",3,"repository"]}]}"#;
+        assert_eq!(
+            data(reply_with(200, &[], on_field)),
+            Some(GitHubError::GitHub(
+                "Resource not accessible by personal access token (at search.nodes.3.repository)"
+                    .into()
             ))
         );
         // The request that used the last of the limit still answered.
