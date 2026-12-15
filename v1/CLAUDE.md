@@ -1,3 +1,5 @@
+> **Retired.** v1 was replaced by the Tauri app at the repo root (TimeKeeper 2.0.0). This folder is frozen at tag `v1-final`; make no new changes here.
+
 # TimeKeeper
 
 A desktop time-tracking application for keeping time against the different contract projects I work on. Electron main process + React renderer in a single TypeScript package, with SQLite for storage.
