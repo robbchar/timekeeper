@@ -412,3 +412,61 @@ prompt by hand. `TK_DATA_DIR` doesn't move WebView2's profile; the
 script sets `WEBVIEW2_USER_DATA_FOLDER` for that. Single instance is keyed by the app identifier, not the
 data dir, so an overridden run still hands off to any other running debug build. It never hands off
 to an installed release build.
+
+## Security
+
+TimeKeeper reads a client's Linear and GitHub on the user's behalf, so it holds credentials that
+reach into another organization. This section is written to be shared with that organization.
+
+**Where credentials live**
+
+- One credential per project and service: a Linear personal API key or a GitHub fine-grained
+  token. It is kept only in the OS credential store: Windows Credential Manager, or the Secret
+  Service (GNOME Keyring, KWallet) on Linux. With no credential store, saving fails; there is no
+  plain-file fallback.
+- A credential is checked with the service before it is stored, and is never written to the
+  database, settings, backups or logs. The UI never receives it: it gets the last four characters,
+  plus, after Save or Test, the account name and (for a GitHub token) the expiry. Error messages
+  can carry the service's reply or a network or OS error, but never the credential.
+- Removing an integration deletes its credential from the OS it's removed on. Turning an
+  integration off, or archiving its project, keeps the credential. On a dual-boot machine each OS
+  keeps its own copy, and the database that moves between them holds none. Revoking the credential
+  at Linear or GitHub is the way to be sure no copy still works.
+
+**What the app can reach**
+
+- Two fixed endpoints over HTTPS, `api.linear.app/graphql` and `api.github.com/graphql`, with
+  read-only queries, on demand. There are no writes to either service, no updater and no telemetry.
+- Recommended scopes: a Linear key with Read permission, limited to the client's teams; a GitHub
+  fine-grained token for the client's organization and only the repositories needed, with
+  Metadata, Pull requests and Contents read-only and a short expiry. Contents is needed because
+  commits on a pull request count as work; it also lets the token read those repositories' code.
+- The UI runs under a strict Content Security Policy (`tauri.conf.json`): scripts, styles and
+  images from the app bundle only, and network access only to the app's own backend.
+  `src-tauri/src/navigation.rs` stops the window navigating anywhere else, and new windows are
+  refused. Besides the app's own commands, the UI may only listen for events and write to the
+  clipboard (`capabilities/default.json`), and no command returns a credential.
+
+**Supply chain**
+
+- Dependencies are pinned by `Cargo.lock` and `package-lock.json`. CI installs exactly those
+  (`npm ci`, `cargo --locked`), and `.npmrc` stops npm packages running install scripts. The Rust
+  toolchain is pinned in `rust-toolchain.toml`.
+- `.github/workflows/v2-audit.yml` runs `cargo deny` (RustSec advisories; crates from crates.io
+  only, per `deny.toml`) and `npm audit` on every change and weekly.
+- v2's workflows pin their actions to commits. Every workflow in the repository runs with a
+  read-only token and no secrets. CI builds nothing that gets installed: the app is built and
+  installed locally by its one user.
+- The repository has Dependabot alerts, secret scanning and push protection on: GitHub flags
+  known-vulnerable dependencies, scans the code and its history for committed credentials, and
+  blocks any push that contains one.
+
+**Limits**
+
+- Any program running as the same OS user can read that user's credential store. That holds for
+  every desktop app that stores credentials. The defenses are the narrow scopes above, a short
+  expiry, and revoking the token at Linear or GitHub if the machine is ever compromised.
+- On Linux, a keyring with no password is stored unencrypted on disk. Omarchy creates one by
+  default, since it logs in automatically. Give the keyring a password, or at least keep
+  `~/.local/share/keyrings` out of backups and syncing. Full-disk encryption covers it only while
+  the machine is off.

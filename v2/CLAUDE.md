@@ -30,7 +30,9 @@ mock still typechecks and passes UI tests; it fails at runtime (in the app, or i
 3. `src/api.ts`: a typed wrapper (camelCase args; Tauri maps them to snake_case)
 4. `src/mock.ts`: a `case` for the command, or it throws `mock: unknown command`
 
-App commands need no entry in `src-tauri/capabilities/default.json`. Plugin APIs do.
+App commands need no entry in `src-tauri/capabilities/default.json`. Plugin and core JS APIs do:
+it grants only what `src/api.ts` calls. Anything the UI loads must fit the CSP in `tauri.conf.json`
+(bundle only, no remote URLs). See [Security](ARCHITECTURE.md#security).
 
 ## Adding a migration
 
@@ -94,7 +96,14 @@ unhandled rejections, via window listeners in `App`. Render errors are caught by
 CI (`.github/workflows/v2.yml`) runs all of the above on PRs touching `v2/`, plus shell-crate
 clippy, core tests and shell tests on Windows, where the registry and Credential Manager tests run
 for real. Clippy warnings fail the build. Clippy needs `dist/` to exist, so run `npm run build` first.
+Cargo runs with `--locked`, so a version bump without `cargo update` fails CI.
 The Rust version is pinned in `rust-toolchain.toml`; bump it deliberately.
+
+`.github/workflows/v2-audit.yml` runs `cargo deny check advisories sources` (policy in `deny.toml`)
+and `npm audit` on the same PRs and weekly. A new advisory can turn it red with no change here:
+update the dependency, or add an `ignore` entry with a reason and an expiry. Actions are pinned to
+commit SHAs; Dependabot proposes updates monthly. `.npmrc` sets `ignore-scripts`, so a dependency
+that needs an install script won't get one.
 
 On Windows, `npm run smoke:windows` builds a debug exe and runs it against temp data dirs: first-run
 import (once, v1 untouched), single instance, and crash recovery with a hard kill. It takes about

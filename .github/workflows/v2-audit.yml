@@ -1,0 +1,71 @@
+name: v2 audit
+
+# Known-bad dependency versions: RustSec for crates, the GitHub advisory database for npm.
+# Separate from v2.yml, so a newly published advisory shows as its own red check.
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "v2/**"
+      - ".github/workflows/v2-audit.yml"
+  push:
+    branches: [main]
+    paths:
+      - "v2/**"
+      - ".github/workflows/v2-audit.yml"
+  # Advisories arrive without any change here; a failed run emails the repo owner.
+  schedule:
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: v2-audit-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    working-directory: v2
+
+jobs:
+  cargo-deny:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+
+      # Caches ~/.cargo/bin, so cargo-deny is only compiled when its version changes.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: v2
+
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --locked --version 0.22.3
+
+      # Policy in v2/deny.toml. Covers every target's crates, Linux-only ones included.
+      - name: cargo deny
+        run: cargo deny check advisories sources
+
+  npm-audit:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # Reads package-lock.json only; nothing is installed.
+      - name: npm audit (shipped in the app)
+        run: npm audit --omit=dev
+
+      # Build and test tools run on the dev machine, so a malicious version matters there too.
+      # Malware advisories are critical; lower ones in tooling (mostly DoS) aren't worth a red build.
+      - name: npm audit (tooling, critical only)
+        if: ${{ !cancelled() }}
+        run: npm audit --audit-level=critical
