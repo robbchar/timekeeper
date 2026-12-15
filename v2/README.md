@@ -1,6 +1,6 @@
-# TimeKeeper v2
+# TimeKeeper
 
-Tauri 2 + React/TypeScript + SQLite. A tray-first replacement for the v1 Electron app, in progress.
+Tauri 2 + React/TypeScript + SQLite. A tray-first time tracker. It replaced the v1 Electron app at 2.0.0.
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): layers, data model, times, migrations, v1 import, backups and settings.
 - [CLAUDE.md](CLAUDE.md): rules and checklists for changing the code.
@@ -32,11 +32,11 @@ npm run tauri dev      # first build takes a few minutes; later ones are fast
 ```
 
 Debug builds (`tauri dev` and the smoke test) use the identifier `dev.cathedraltree.timekeeper.dev`,
-so they run beside an installed v2 without touching it. They have their own database, which imports
+so they run beside the installed app without touching it. They have their own database, which imports
 v1 on first launch, their own keychain entries, and backups in that data folder's `backups`. The
 window title and tray say "(dev)".
 
-On Windows, `npm run tauri build` produces the installer, `target/release/bundle/nsis/TimeKeeper v2_<version>_x64-setup.exe`.
+On Windows, `npm run tauri build` produces the installer, `target/release/bundle/nsis/TimeKeeper_<version>_x64-setup.exe`.
 The installer is Windows-only: `bundle.targets` is `nsis`, so other platforms get no bundle.
 
 The app icon's source is `src-tauri/icons/icon.svg`. After editing it, regenerate the sizes with
@@ -49,13 +49,12 @@ and open <http://localhost:1420>.
 ## Install, upgrade, uninstall (Windows)
 
 - **Install**: run the setup exe. It installs for the current user only (no admin prompt) into
-  `%LOCALAPPDATA%\TimeKeeper v2`, with a Start menu shortcut. It installs alongside v1, which uses
-  different folders and shortcuts.
+  `%LOCALAPPDATA%\TimeKeeper`, with a Start menu shortcut.
 - **Upgrade**: run a newer setup exe. When its version is higher, it offers to uninstall the old
   build first, which opens the old uninstaller. Either answer keeps your data as long as you leave
   "Delete the application data" unticked there. A build that changes the database's schema copies
   the database to `Documents\TimeKeeper backups` before it updates it.
-- **Uninstall**: Settings → Apps → TimeKeeper v2. Your data is kept unless you tick "Delete the
+- **Uninstall**: Settings → Apps → TimeKeeper. Your data is kept unless you tick "Delete the
   application data", which removes `%APPDATA%\dev.cathedraltree.timekeeper`. Backups in Documents
   are never touched. It also removes the start-at-login entry.
 - **Start at login**: Settings → Startup → "Start TimeKeeper when I log in" (off by default). It
@@ -74,10 +73,12 @@ and open <http://localhost:1420>.
   - The old install's folder is read from `HKCU\Software\<publisher>\<productName>`, so a new
     publisher breaks "uninstall before installing" ("Unable to uninstall!"). Choosing "Do not
     uninstall" gets past it once.
+  - 2.0.0 renamed the app from "TimeKeeper v2" to "TimeKeeper". To upgrade an older install,
+    uninstall "TimeKeeper v2" first, leaving "Delete the application data" unticked.
 
 ## Your data
 
-- v2 keeps its database at `%APPDATA%\dev.cathedraltree.timekeeper\timekeeper.db`
+- TimeKeeper keeps its database at `%APPDATA%\dev.cathedraltree.timekeeper\timekeeper.db`
   (Linux: `~/.local/share/dev.cathedraltree.timekeeper/`).
 - **Settings → Back up now** writes a copy of the database to
   `Documents\TimeKeeper backups\timekeeper-<date>_<time>.db`. It's safe while the timer runs.
@@ -86,9 +87,9 @@ and open <http://localhost:1420>.
   - `timekeeper-before-update-<date>_<time>.db` before a new build updates the database's schema.
     These are kept forever. If this copy can't be written, the app doesn't start, rather than
     update without one.
-- To restore a backup, quit v2, delete `timekeeper.db-wal` and `timekeeper.db-shm` if present, and
+- To restore a backup, quit TimeKeeper, delete `timekeeper.db-wal` and `timekeeper.db-shm` if present, and
   copy the backup over `timekeeper.db`.
-- If v2 can't open its database (for example, it was written by a newer build), it shows a message
+- If TimeKeeper can't open its database (for example, it was written by a newer build), it shows a message
   with the reason and the folders instead of starting. Install the newer build, or restore a
   backup.
 - On first launch it imports v1 from `%APPDATA%\timekeeper\timekeeper.db`. The v1 file is opened
@@ -106,7 +107,6 @@ and open <http://localhost:1420>.
   per project and integration, not in `timekeeper.db` or backups. **Remove** in Settings deletes
   the token. The app talks to `api.linear.app` and `api.github.com` only when you save or test a
   token or press **Suggest**, and to nothing else. It only reads from them.
-- While v2 is in progress, keep tracking real time in v1. Running both means two separate timers.
 
 ## Behaviour worth knowing
 

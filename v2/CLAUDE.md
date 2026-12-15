@@ -1,4 +1,4 @@
-# TimeKeeper v2
+# TimeKeeper
 
 The Tauri 2 rewrite of TimeKeeper: a Rust `core` crate, a thin Tauri shell and a React/TypeScript UI,
 with SQLite for storage. It is a separate app from v1 at the repo root; v1's rules don't apply here.
@@ -47,7 +47,7 @@ version.
 
 Every PR bumps the app version, `version` in `[workspace.package]` in `Cargo.toml` (the installer
 takes it from there): patch for a fix, minor for a feature or any migration, major for retiring v1
-(1.0.0). Run `cargo update --workspace --offline` so `Cargo.lock` follows, and commit both.
+(2.0.0, done). Run `cargo update --workspace --offline` so `Cargo.lock` follows, and commit both.
 
 Bump against main as it is when the PR merges: open PRs all edit the same line, so recheck the
 number whenever you merge main into a branch.

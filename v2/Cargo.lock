@@ -4355,7 +4355,7 @@ dependencies = [
 
 [[package]]
 name = "timekeeper"
-version = "0.7.0"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "futures-util",
@@ -4380,7 +4380,7 @@ dependencies = [
 
 [[package]]
 name = "timekeeper-core"
-version = "0.7.0"
+version = "2.0.0"
 dependencies = [
  "chrono",
  "rusqlite",

@@ -1,7 +1,7 @@
 [package]
 name = "timekeeper"
 version.workspace = true
-description = "TimeKeeper v2"
+description = "TimeKeeper"
 authors = ["Robb"]
 edition = "2021"
 
