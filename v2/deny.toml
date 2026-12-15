@@ -3,7 +3,10 @@
 [advisories]
 # Defaults: vulnerabilities fail at any depth; unmaintained and unsound crates only when direct.
 # Ignore with a reason and expiry: { id = "RUSTSEC-…", reason = "…", expiry = "2027-01-31" }
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0459", reason = "Bundled SQLite CVE needs a crafted database file; the app opens only its own and the user's v1 database. Fixed by moving to rusqlite 0.41.", expiry = "2027-03-31" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no fixed release; replacing it is a refactor of its own.", expiry = "2027-06-30" },
+]
 
 [sources]
 # crates.io only: no git dependencies or other registries.
