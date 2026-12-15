@@ -1,23 +1,7 @@
-# Build output
 dist/
-dist-electron/
-release/
-
-# Dependencies
+v1/
 node_modules/
-
-# v2 is a separate app with its own tooling
-v2/
-
-# Coverage
-coverage/
-
-# Logs
-*.log
-
-# Cache
-.cache/
-.vite/
-
-# Environment files
-.env* 
+src-tauri/
+core/
+target/
+package-lock.json

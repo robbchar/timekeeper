@@ -9,9 +9,7 @@ lerna-debug.log*
 
 node_modules
 dist
-dist-electron
-release
-.DS_Store
+dist-ssr
 *.local
 
 # Editor directories and files
@@ -25,13 +23,15 @@ release
 *.sln
 *.sw?
 
-# Coverage
-coverage
+# Rust
+target/
+src-tauri/gen/schemas/
 
-# Database
+# Databases (never commit real time data)
 *.db
 *.sqlite
 *.sqlite3
 
 .claude/
 .ignored/
+.superpowers/

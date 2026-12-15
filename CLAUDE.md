@@ -1,54 +1,126 @@
 # TimeKeeper
 
-A desktop time-tracking application for keeping time against the different contract projects I work on. Electron main process + React renderer in a single TypeScript package, with SQLite for storage.
+TimeKeeper: a Rust `core` crate, a thin Tauri shell and a React/TypeScript UI, with SQLite for
+storage. `v1/` holds the retired Electron app, frozen at tag `v1-final`: nothing here applies to
+it, and it takes no new changes.
 
-Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing anything that crosses the renderer↔main boundary. Longer design notes live in [docs/](docs/).
-
-`v2/` is the in-progress Tauri rewrite: a separate app with its own `package.json`, Cargo workspace, [README](v2/README.md) and [CLAUDE.md](v2/CLAUDE.md). Nothing below applies to it, and v1's ESLint, Prettier and lint-staged ignore it.
+Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing the data model, the commands or anything that
+crosses the Rust↔UI boundary. Run instructions are in the [README](README.md).
 
 ## Package manager
 
-**This project uses npm, not yarn** — `package-lock.json` is committed and every script assumes npm. This overrides the global "prefer yarn" preference.
+npm (`package-lock.json` is committed). There are no path aliases.
 
 ## Hard rules
 
-- **The renderer never imports `sqlite3`, `electron`, or any Node built-in.** All database access goes through `window.database`, exposed by `electron/preload.ts`. The only exceptions are type-only imports in `src/test-utils/`.
-- **Renderer code must not import from `src/test-utils/*`.** Production time helpers live in `src/utils/time.ts`; `src/test-utils/time.ts` re-exports them for tests.
-- Use the `now()` helper from `src/utils/time.ts` rather than calling `Date.now()` directly, so time can be controlled in tests.
+- **Only `src/api.ts` imports `@tauri-apps/*`.** Components call `api`, never `invoke`.
+- **`core` never reads local time.** Take `now: DateTime<Utc>` and `today: NaiveDate` as parameters;
+  the shell supplies them.
+- **Store instants as UTC RFC 3339 and days as local `YYYY-MM-DD`.**
+- **Never edit an applied migration.** Append a new one.
+- **Data rules belong in `core`.** Commands in `src-tauri/src/lib.rs` stay thin.
+- **Never commit a `TK_V1_DB` path or any real v1 data.**
 
-## Adding a database operation
+## Adding an operation
 
-Five files, in order. Skipping the handler still typechecks — it fails at runtime:
+Four places, in order. Commands are called by string name, so skipping step 2's registration or the
+mock still typechecks and passes UI tests; it fails at runtime (in the app, or in `npm run dev`):
 
-1. `src/types/ipcChannels.ts` — channel name
-2. `src/types/database.ts` — method on `DatabaseAPI`
-3. `electron/helpers.ts` — wire into `makeDbShape`
-4. `electron/database/handlers/*.handlers.ts` — `ipcMain.handle`
-5. `src/contexts/DatabaseContext.tsx` — expose it, mapping rows to domain types via `src/contexts/mappers/`
+1. `core/src/lib.rs`: a `Store` method, plus a test in `core/src/tests.rs`
+2. `src-tauri/src/lib.rs`: a `#[tauri::command]` that calls it, registered in `generate_handler!`
+3. `src/api.ts`: a typed wrapper (camelCase args; Tauri maps them to snake_case)
+4. `src/mock.ts`: a `case` for the command, or it throws `mock: unknown command`
+
+App commands need no entry in `src-tauri/capabilities/default.json`. Plugin and core JS APIs do:
+it grants only what `src/api.ts` calls. Anything the UI loads must fit the CSP in `tauri.conf.json`
+(bundle only, no remote URLs). See [Security](ARCHITECTURE.md#security).
 
 ## Adding a migration
 
-Adding a file to `electron/database/migrations/` is **not** enough — it must also be imported in `db-migrate.ts` with an `if (currentVersion < N)` block, and `CURRENT_SCHEMA_VERSION` bumped. If it changes a table, mirror the change in `createTablesSchema` so new databases match. `db-migrate.test.ts` guards the registration step.
+Append a SQL string to `MIGRATIONS` in `core/src/schema.rs`. `CURRENT_VERSION` follows from the list
+length. `migrations_are_idempotent` in `core/src/tests.rs` covers re-running.
 
-Two rules that have already caused bugs:
+A migration always means a minor bump (see [Versioning](#versioning)). Startup backs the database up
+before migrating it and refuses one from a newer build; both key on the schema version, not the app
+version.
 
-- Await every statement and let errors propagate. A bare `db.run(sql)` with no callback swallows failures and the following `COMMIT` still succeeds, marking a migration applied when it did nothing. Copy the promisified `run` + `ROLLBACK` shape from 002/003.
-- SQLite rejects `ALTER TABLE ... ADD COLUMN ... DEFAULT CURRENT_TIMESTAMP`. Rebuild the table instead (rename → create → copy → drop), as 003 does.
+## Versioning
 
-Note that `runMigrations` skips everything when `NODE_ENV === 'test'`.
+Every PR bumps the app version, `version` in `[workspace.package]` in `Cargo.toml` (the installer
+takes it from there): patch for a fix, minor for a feature or any migration, major for retiring v1
+(2.0.0, done). Run `cargo update --workspace --offline` so `Cargo.lock` follows, and commit both.
+
+Bump against main as it is when the PR merges: open PRs all edit the same line, so recheck the
+number whenever you merge main into a branch.
+
+## Adding a UI setting
+
+Add the key to `UI_SETTINGS` in `src-tauri/src/lib.rs`, then handle its default in the UI.
+`set_setting` rejects keys that aren't listed.
 
 ## Testing
 
-Vitest defaults to watch mode — always pass `--run`. Three configs, one per layer:
+From the repo root:
 
 ```bash
-npm test -- --run          # renderer (jsdom)
-npm run test:db -- --run   # renderer↔DB integration
-npm run test:electron -- --run  # main process + migrations (node)
+cargo test -p timekeeper-core   # core: schema, timer, totals, import
+cargo test -p timekeeper        # shell: debug overrides, login entry (needs dist/)
+cargo test -p timekeeper-handoff # hand-off tool (Linux dual boot)
+npm test                        # UI: Vitest + jsdom, api.ts mocked; runs once
+npm run lint                    # ESLint, type-checked rules
+npm run format:check            # Prettier; `npm run format` fixes
+npm run typecheck               # src/ and scripts/; `npm run build` checks src/ only
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-`npm run test:all` runs all three once. Tests live alongside the file they cover (`Feature.tsx` → `Feature.test.tsx`).
+A pre-commit hook (husky + lint-staged) runs ESLint, Prettier and rustfmt on staged files.
+`.npmrc` sets `ignore-scripts`, so `npm ci` doesn't install it: run `npm run prepare` once per
+clone.
 
-## Path aliases
+`npm test` already passes `--run`; calling `npx vitest` directly needs it too, or it starts watch
+mode. UI tests run in `America/New_York`, so date tests cross a DST change on every machine.
 
-`@/` → `src/`, `@electron/` → `electron/`. Both are configured in `vite.config.ts` and each Vitest config.
+Tests never touch the real keychain, Linear or GitHub: the `linear.rs`, `github.rs` and `suggest.rs` tests use fakes. The one
+exception is `keychain::tests::round_trips_through_the_os_store`, which uses a scratch entry it
+deletes. On Windows it runs normally; on Linux it's ignored unless run under a throwaway Secret
+Service, as CI does:
+
+```bash
+XDG_DATA_HOME=$(mktemp -d) dbus-run-session -- sh -c \
+  'echo -n test | gnome-keyring-daemon --unlock --components=secrets >/dev/null &&
+   cargo test -p timekeeper keychain -- --ignored'
+```
+
+Login-entry tests use scratch registry keys or a scratch autostart dir, never the real ones.
+
+Promise-returning calls must be awaited, `.catch`-ed or `void`-ed (lint enforces it). UI failures
+go to `App`'s error banner through the components' `onError` prop; so do uncaught errors and
+unhandled rejections, via window listeners in `App`. Render errors are caught by `ErrorBoundary` in
+`main.tsx`, which shows the error, its stacks and a Reload button.
+
+CI (`.github/workflows/v2.yml`) runs all of the above on every PR, plus shell-crate
+clippy, core tests and shell tests on Windows, where the registry and Credential Manager tests run
+for real. Clippy warnings fail the build. Clippy needs `dist/` to exist, so run `npm run build` first.
+Cargo runs with `--locked`, so a version bump without `cargo update` fails CI.
+The Rust version is pinned in `rust-toolchain.toml`; bump it deliberately.
+
+`.github/workflows/v2-audit.yml` runs `cargo deny check advisories sources` (policy in `deny.toml`)
+and `npm audit` on the same PRs and weekly. A new advisory can turn it red with no change here:
+update the dependency, or add an `ignore` entry with a reason and an expiry. Actions are pinned to
+commit SHAs; Dependabot proposes updates monthly. `.npmrc` sets `ignore-scripts`, so a dependency
+that needs an install script won't get one.
+
+On Windows, `npm run smoke:windows` builds a debug exe and runs it against temp data dirs: first-run
+import (once, v1 untouched), single instance, and crash recovery with a hard kill. It takes about
+20 seconds after the build. An installed v2 can stay open, because debug builds have their own
+identifier. Quit any `tauri dev` run first, or single instance hands every launch to it.
+It isn't in CI. The tray, badge, window, copy buttons and duration editor still need a manual look. The
+[debug overrides](ARCHITECTURE.md#debug-overrides) it relies on are debug-only.
+
+To check the import against real data, point `TK_V1_DB` at a **copy** of a v1 database. The test
+`imports_real_v1_database_when_provided` is skipped without it:
+
+```bash
+TK_V1_DB=/path/to/copy/of/timekeeper.db cargo test -p timekeeper-core
+```

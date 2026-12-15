@@ -1,26 +1,13 @@
-import React, { StrictMode } from 'react';
-import { createRoot } from 'react-dom/client';
-import './index.css';
-import App from '@/App.tsx';
-import { AppProvider } from '@/contexts/AppProvider';
-import { ThemeProvider } from 'styled-components';
-import { theme } from '@/styles/theme';
-import { DatabaseProvider } from '@/contexts/DatabaseContext';
-import { ProjectsProvider } from '@/contexts/ProjectsContext';
-import { HeroUIProvider } from '@heroui/react';
+import React from "react";
+import ReactDOM from "react-dom/client";
+import App from "./App";
+import { ErrorBoundary } from "./components/ErrorBoundary";
+import "./styles.css";
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <ThemeProvider theme={theme}>
-      <HeroUIProvider>
-        <DatabaseProvider>
-          <AppProvider>
-            <ProjectsProvider>
-              <App />
-            </ProjectsProvider>
-          </AppProvider>
-        </DatabaseProvider>
-      </HeroUIProvider>
-    </ThemeProvider>
-  </StrictMode>
+ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
+  <React.StrictMode>
+    <ErrorBoundary>
+      <App />
+    </ErrorBoundary>
+  </React.StrictMode>,
 );
