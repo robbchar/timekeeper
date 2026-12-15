@@ -23,7 +23,6 @@
     "test:all": "npm run test -- --run && npm run test:db -- --run && npm run test:electron -- --run",
     "test:coverage": "vitest run --coverage",
     "typecheck": "tsc --noEmit",
-    "prepare": "husky",
     "postinstall": "electron-builder install-app-deps"
   },
   "lint-staged": {
