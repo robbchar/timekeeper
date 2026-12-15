@@ -13,10 +13,10 @@ advisory, and credit you in it if you want.
 
 ## Supported versions
 
-| Version                                        | Supported            |
-| ---------------------------------------------- | -------------------- |
-| 2.x (Tauri, repository root), current `main`   | Yes                  |
-| v1 (Electron, `v1/`, frozen at tag `v1-final`) | No; retired at 2.0.0 |
+| Version                                        | Supported                         |
+| ---------------------------------------------- | --------------------------------- |
+| 2.x (Tauri, repository root), current `main`   | Yes                               |
+| v1 (Electron, `v1/`, frozen at tag `v1-final`) | Serious issues only; it's retired |
 
 There are no published builds. The app is built from source and installed locally, so a fix
 ships as a commit to `main`.
