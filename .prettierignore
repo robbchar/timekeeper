@@ -1,4 +1,5 @@
 dist/
+v1/
 node_modules/
 src-tauri/
 core/
