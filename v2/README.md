@@ -150,10 +150,11 @@ and open <http://localhost:1420>.
 - For projects with an integration on, **Suggest** under the timer's notes and under each day's
   entry appends lines for that day. Linear gives one line per label (or project, for unlabelled
   issues) with the keys of the issues you moved, commented on or had a PR change on, e.g.
-  `product access isolation (LABS-778, LABS-864)`. GitHub adds pull requests you worked on (commits,
-  merging or commenting on your own PR) after the keys, e.g. `(LABS-901, PR 298)`, and a
-  `review (PRs 302, 310)` line for ones you only reviewed. A PR whose ticket Linear reported shows
-  as the ticket only; PRs from several repos on one line read `web#302, api#88`. Issues you only
+  `product access isolation (LABS-778, LABS-864)`. GitHub adds a line per pull request you worked on
+  (commits, merging or commenting on your own PR), named by its title, e.g.
+  `Fix login redirect (PR 298)`, then a `review (PRs 302, 310)` line for ones you only reviewed. A
+  worked PR whose branch or title names a ticket Linear didn't report fetches that ticket, so it
+  shows as the ticket. A PR whose ticket Linear reported shows as the ticket only; PRs from several repos on one line read `web#302, api#88`. Issues you only
   created or were assigned are left out. It never replaces what you wrote; in the day list it
   opens the notes so you can trim the lines before they save. If a source fails, a notice beside
   the button says so and the other source's lines still appear. Commits you push to a colleague's

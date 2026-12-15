@@ -112,6 +112,12 @@ pub trait LinearApi {
         key: &str,
         query: &ActivityQuery,
     ) -> impl Future<Output = Result<Activity, LinearError>> + Send;
+    /// The issues with these keys (`GRE-302`), in one request; unknown keys are left out.
+    fn tickets_by_key(
+        &self,
+        key: &str,
+        keys: &[String],
+    ) -> impl Future<Output = Result<Vec<Ticket>, LinearError>> + Send;
 }
 
 /// A client that failed to build at startup; Linear stays unavailable but the app still runs.
@@ -125,6 +131,12 @@ impl<T: LinearApi + Sync> LinearApi for Result<T, String> {
     async fn activity(&self, key: &str, query: &ActivityQuery) -> Result<Activity, LinearError> {
         match self {
             Ok(api) => api.activity(key, query).await,
+            Err(reason) => Err(LinearError::Setup(reason.clone())),
+        }
+    }
+    async fn tickets_by_key(&self, key: &str, keys: &[String]) -> Result<Vec<Ticket>, LinearError> {
+        match self {
+            Ok(api) => api.tickets_by_key(key, keys).await,
             Err(reason) => Err(LinearError::Setup(reason.clone())),
         }
     }
@@ -181,6 +193,14 @@ impl LinearApi for Client {
             parse_activity(status, &body, query)
         })
         .await
+    }
+
+    async fn tickets_by_key(&self, key: &str, keys: &[String]) -> Result<Vec<Ticket>, LinearError> {
+        if !keys.iter().any(|k| split_key(k).is_some()) {
+            return Ok(Vec::new());
+        }
+        let (status, body) = self.post(key, &tickets_body(keys)).await?;
+        parse_tickets(status, &body)
     }
 }
 
@@ -253,6 +273,64 @@ fn activity_body(query: &ActivityQuery, after: Option<&str>) -> Value {
             "after": after,
         },
     })
+}
+
+// One page covers `MAX_LOOKUP` keys; attachments and labels are capped like the activity query.
+const TICKETS_QUERY: &str = "query Tickets($filter: IssueFilter!) {
+  issues(first: 50, filter: $filter, includeArchived: true) {
+    nodes {
+      identifier
+      attachments(first: 10) { nodes { url } }
+      labels(first: 1) { nodes { name } }
+      project { name }
+    }
+  }
+}";
+/// Keys looked up per request; a day's PRs rarely name more.
+const MAX_LOOKUP: usize = 50;
+
+/// Splits `GRE-302` into its team key and number; anything else can't be an issue key.
+fn split_key(key: &str) -> Option<(&str, u64)> {
+    let (team, number) = key.split_once('-')?;
+    Some((team, number.parse().ok()?))
+}
+
+/// One filter clause per key, as variables, so nothing typed by the user becomes query text.
+fn tickets_body(keys: &[String]) -> Value {
+    let clauses: Vec<Value> = keys
+        .iter()
+        .filter_map(|k| split_key(k))
+        .take(MAX_LOOKUP)
+        .map(|(team, number)| json!({ "team": { "key": { "eq": team } }, "number": { "eq": number } }))
+        .collect();
+    json!({ "query": TICKETS_QUERY, "variables": { "filter": { "or": clauses } } })
+}
+
+/// The issues in a `TICKETS_QUERY` reply, grouped like `IssueActivity::ticket`.
+fn parse_tickets(status: u16, body: &str) -> Result<Vec<Ticket>, LinearError> {
+    let data = reply_data(status, body)?;
+    let Some(nodes) = data["issues"]["nodes"].as_array() else {
+        return Err(LinearError::Unexpected(status));
+    };
+    Ok(nodes.iter().map(|n| issue_base(n).ticket()).collect())
+}
+
+/// The identifier, linked PRs, label and project of an issue node.
+fn issue_base(node: &Value) -> IssueActivity {
+    IssueActivity {
+        identifier: node["identifier"].as_str().unwrap_or_default().to_owned(),
+        prs: node["attachments"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| PrRef::from_url(a["url"].as_str()?))
+            .collect(),
+        label: node["labels"]["nodes"][0]["name"]
+            .as_str()
+            .map(str::to_owned),
+        project: node["project"]["name"].as_str().map(str::to_owned),
+        ..IssueActivity::default()
+    }
 }
 
 /// Keeps the innermost cause (DNS, refused, TLS, timeout), which says more than reqwest's summary.
@@ -329,21 +407,10 @@ fn parse_activity(
             .unwrap_or_default();
         history.sort_by_key(|e| str_of(&e["createdAt"]));
         let mut issue = IssueActivity {
-            identifier: str_of(&node["identifier"]),
             commented: node["comments"]["nodes"]
                 .as_array()
                 .is_some_and(|c| !c.is_empty()),
-            prs: node["attachments"]["nodes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|a| PrRef::from_url(a["url"].as_str()?))
-                .collect(),
-            label: node["labels"]["nodes"][0]["name"]
-                .as_str()
-                .map(str::to_owned),
-            project: node["project"]["name"].as_str().map(str::to_owned),
-            ..IssueActivity::default()
+            ..issue_base(node)
         };
         for entry in history {
             if let (true, Some(state)) = (is_me(&entry["actor"]), entry["toState"]["name"].as_str())
@@ -430,6 +497,21 @@ pub async fn fetch(
     })
 }
 
+/// The tickets named `keys` (`GRE-302`), or none without asking Linear when there are no keys.
+pub async fn fetch_tickets(
+    secrets: &impl SecretStore,
+    api: &impl LinearApi,
+    keys: &[String],
+) -> Result<Vec<Ticket>, String> {
+    if keys.is_empty() {
+        return Ok(Vec::new());
+    }
+    let key = secrets.get()?.ok_or(NO_KEY)?;
+    api.tickets_by_key(&key, keys)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// The name of the user the saved key belongs to.
 pub async fn test_connection(
     secrets: &impl SecretStore,
@@ -456,6 +538,8 @@ mod tests {
         reply: Result<String, LinearError>,
         activity: Result<Activity, LinearError>,
         asked: Mutex<Vec<String>>,
+        tickets: Result<Vec<Ticket>, LinearError>,
+        looked_up: Mutex<Vec<Vec<String>>>,
     }
 
     impl FakeLinear {
@@ -464,6 +548,8 @@ mod tests {
                 reply: reply.map(str::to_owned),
                 activity: Ok(Activity::default()),
                 asked: Mutex::default(),
+                tickets: Ok(Vec::new()),
+                looked_up: Mutex::default(),
             }
         }
 
@@ -487,6 +573,15 @@ mod tests {
         ) -> Result<Activity, LinearError> {
             self.asked.lock().unwrap().push(key.into());
             self.activity.clone()
+        }
+        async fn tickets_by_key(
+            &self,
+            key: &str,
+            keys: &[String],
+        ) -> Result<Vec<Ticket>, LinearError> {
+            self.asked.lock().unwrap().push(key.into());
+            self.looked_up.lock().unwrap().push(keys.to_vec());
+            self.tickets.clone()
         }
     }
 
@@ -958,6 +1053,103 @@ mod tests {
         );
         assert!(filter["and"][1]["or"].is_array());
         assert_eq!(body["variables"]["after"], "cursor-1");
+    }
+
+    #[test]
+    fn tickets_body_filters_each_key_by_team_and_number_in_variables() {
+        let keys = ["GRE-302".to_owned(), "LABS-7".to_owned(), "bad".to_owned()];
+        let body = tickets_body(&keys);
+        assert_eq!(
+            body["variables"]["filter"],
+            json!({ "or": [
+                { "team": { "key": { "eq": "GRE" } }, "number": { "eq": 302 } },
+                { "team": { "key": { "eq": "LABS" } }, "number": { "eq": 7 } },
+            ] })
+        );
+        let query = body["query"].as_str().unwrap();
+        assert!(query.starts_with("query Tickets($filter: IssueFilter!)"));
+        assert!(!query.contains("GRE") && !query.contains("302"));
+    }
+
+    #[test]
+    fn tickets_query_fits_linears_per_query_limit() {
+        let tenths = complexity_tenths(TICKETS_QUERY);
+        assert!(
+            tenths <= 100_000,
+            "TICKETS_QUERY costs {tenths} tenths of a point"
+        );
+    }
+
+    #[test]
+    fn parse_tickets_groups_by_label_then_project_and_keeps_prs() {
+        let body = json!({ "data": { "issues": { "nodes": [
+            issue_node(json!({
+                "identifier": "GRE-302",
+                "labels": { "nodes": [{ "name": "feature" }, { "name": "bug" }] },
+                "project": { "name": "Elevate" },
+                "attachments": { "nodes": [
+                    { "url": "https://github.com/acme/web/pull/685" },
+                    { "url": "https://www.figma.com/file/abc" },
+                ] },
+            })),
+            issue_node(json!({
+                "identifier": "GRE-9",
+                "labels": { "nodes": [] },
+                "project": { "name": "Elevate" },
+            })),
+            issue_node(json!({ "identifier": "GRE-1" })),
+        ] } } })
+        .to_string();
+        let pr = PrRef {
+            owner: "acme".into(),
+            repo: "web".into(),
+            number: 685,
+        };
+        let ticket = |key: &str, group: Option<&str>, prs| Ticket {
+            key: key.into(),
+            group: group.map(Into::into),
+            prs,
+        };
+        assert_eq!(
+            parse_tickets(200, &body),
+            Ok(vec![
+                ticket("GRE-302", Some("feature"), vec![pr]),
+                ticket("GRE-9", Some("Elevate"), vec![]),
+                ticket("GRE-1", None, vec![]),
+            ])
+        );
+    }
+
+    #[test]
+    fn parse_tickets_reports_errors_and_odd_replies() {
+        assert_eq!(
+            parse_tickets(401, UNAUTHORIZED_BODY),
+            Err(LinearError::Unauthorized)
+        );
+        assert_eq!(
+            parse_tickets(200, r#"{"data":{"issues":null}}"#),
+            Err(LinearError::Unexpected(200))
+        );
+    }
+
+    #[test]
+    fn fetch_tickets_asks_only_when_there_are_keys() {
+        let secrets = keychain();
+        secrets.set("lin_api_saved").unwrap();
+        let api = FakeLinear::replying(Ok("Robb"));
+        assert_eq!(block_on(fetch_tickets(&secrets, &api, &[])), Ok(vec![]));
+        assert!(api.looked_up.lock().unwrap().is_empty());
+        block_on(fetch_tickets(&secrets, &api, &["GRE-1".to_owned()])).unwrap();
+        assert_eq!(*api.looked_up.lock().unwrap(), [["GRE-1"]]);
+    }
+
+    #[test]
+    fn a_client_that_failed_to_build_reports_it_for_lookups_too() {
+        let broken: Result<FakeLinear, String> = Err("no TLS".into());
+        assert_eq!(
+            block_on(broken.tickets_by_key("k", &["GRE-1".to_owned()])),
+            Err(LinearError::Setup("no TLS".into()))
+        );
     }
 
     type Tokens = std::iter::Peekable<std::vec::IntoIter<String>>;

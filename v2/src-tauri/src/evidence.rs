@@ -83,8 +83,72 @@ fn pr_list(prs: &[&PrRef]) -> String {
     }
 }
 
-/// Ticket lines grouped as Linear's, then `review (…)`, then the bare line with worked PRs.
-/// A PR Linear links, or whose branch or title names a reported key, folds into its ticket.
+/// True when a reported ticket claims `a`: Linear links it, or its branch or title names the key.
+fn folds_into_ticket(tickets: &[Ticket], a: &PrActivity) -> bool {
+    tickets.iter().any(|t| {
+        t.prs.iter().any(|p| p.same_pr(&a.pr))
+            || mentions(&a.head_branch, &t.key)
+            || mentions(&a.title, &t.key)
+    })
+}
+
+/// Ticket keys (`GRE-302`) in `text`, uppercased: a letter-led team key, `-`, digits, whole tokens.
+fn ticket_keys(text: &str) -> Vec<String> {
+    let b = text.as_bytes();
+    let (mut keys, mut i) = (Vec::new(), 0);
+    while i < b.len() {
+        if !b[i].is_ascii_alphanumeric() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && b[i].is_ascii_alphanumeric() {
+            i += 1;
+        }
+        if b[start].is_ascii_alphabetic() && b.get(i) == Some(&b'-') {
+            let digits = b[i + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
+            let end = i + 1 + digits;
+            if digits > 0 && b.get(end).is_none_or(|c| !c.is_ascii_alphanumeric()) {
+                keys.push(text[start..end].to_ascii_uppercase());
+                i = end;
+            }
+        }
+    }
+    keys
+}
+
+/// Keys that unfolded worked PRs name in their branch or title, for tickets Linear didn't report.
+/// Reviewed PRs never count; `team_key` limits keys to that team. First-seen order, no repeats.
+pub fn keys_named_by_worked_prs(
+    tickets: &[Ticket],
+    prs: &[PrActivity],
+    team_key: Option<&str>,
+) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    for a in prs
+        .iter()
+        .filter(|a| a.role == Role::Worked && !folds_into_ticket(tickets, a))
+    {
+        for key in ticket_keys(&a.head_branch)
+            .into_iter()
+            .chain(ticket_keys(&a.title))
+        {
+            let in_team = team_key.is_none_or(|t| {
+                key.strip_prefix(t)
+                    .is_some_and(|rest| rest.starts_with('-'))
+            });
+            let reported = tickets.iter().any(|t| t.key.eq_ignore_ascii_case(&key));
+            if in_team && !reported && !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    keys
+}
+
+/// Ticket lines grouped as Linear's, then a `<title> (PR n)` line per worked PR, then
+/// `review (…)`, then the bare line. A PR Linear links, or whose branch or title names a
+/// reported key, folds into its ticket.
 pub fn notes_lines(tickets: &[Ticket], prs: &[PrActivity]) -> Vec<String> {
     let mut groups: Vec<(Option<&str>, Vec<&str>)> = Vec::new();
     for ticket in tickets {
@@ -96,27 +160,19 @@ pub fn notes_lines(tickets: &[Ticket], prs: &[PrActivity]) -> Vec<String> {
     }
     groups.sort_by_key(|(name, _)| name.is_none());
 
-    let folded = |a: &PrActivity| {
-        tickets.iter().any(|t| {
-            t.prs.iter().any(|p| p.same_pr(&a.pr))
-                || mentions(&a.head_branch, &t.key)
-                || mentions(&a.title, &t.key)
-        })
-    };
-    let mut worked: Vec<&PrRef> = Vec::new();
+    let mut worked: Vec<&PrActivity> = Vec::new();
     let mut reviewed: Vec<&PrRef> = Vec::new();
-    for a in prs.iter().filter(|a| !folded(a)) {
-        let list = match a.role {
-            Role::Worked => &mut worked,
-            Role::Reviewed => &mut reviewed,
-        };
-        list.push(&a.pr);
+    for a in prs.iter().filter(|a| !folds_into_ticket(tickets, a)) {
+        match a.role {
+            Role::Worked => worked.push(a),
+            Role::Reviewed => reviewed.push(&a.pr),
+        }
     }
-    worked.sort();
-    worked.dedup();
+    worked.sort_by(|a, b| a.pr.cmp(&b.pr));
+    worked.dedup_by(|a, b| a.pr == b.pr);
     reviewed.sort();
     reviewed.dedup();
-    reviewed.retain(|p| !worked.contains(p));
+    reviewed.retain(|p| !worked.iter().any(|a| &a.pr == *p));
 
     let mut lines = Vec::new();
     let mut bare = Vec::new();
@@ -126,12 +182,19 @@ pub fn notes_lines(tickets: &[Ticket], prs: &[PrActivity]) -> Vec<String> {
             None => bare = keys.iter().map(|k| (*k).to_string()).collect(),
         }
     }
+    let mut untitled: Vec<&PrRef> = Vec::new();
+    for a in worked {
+        match a.title.trim() {
+            "" => untitled.push(&a.pr),
+            title => lines.push(format!("{title} ({})", pr_list(&[&a.pr]))),
+        }
+    }
     if !reviewed.is_empty() {
         lines.push(format!("review ({})", pr_list(&reviewed)));
     }
-    if !worked.is_empty() {
+    if !untitled.is_empty() {
         // Several repos name each PR; one repo shares a single `PRs` phrase.
-        bare.push(pr_list(&worked));
+        bare.push(pr_list(&untitled));
     }
     if !bare.is_empty() {
         lines.push(format!("({})", bare.join(", ")));
@@ -235,7 +298,10 @@ mod tests {
             worked("web", 1, "x", "gre-4060-thing"),
             worked("web", 2, "xgre-406", "main"),
         ];
-        assert_eq!(notes_lines(&[t], &prs), vec!["T (GRE-406)", "(PRs 1, 2)"]);
+        assert_eq!(
+            notes_lines(&[t], &prs),
+            vec!["T (GRE-406)", "x (PR 1)", "xgre-406 (PR 2)"]
+        );
     }
 
     #[test]
@@ -253,7 +319,12 @@ mod tests {
         );
         assert_eq!(
             lines,
-            vec!["T (GRE-406)", "review (PRs 302, 310)", "(GRE-415, PR 298)"]
+            vec![
+                "T (GRE-406)",
+                "e (PR 298)",
+                "review (PRs 302, 310)",
+                "(GRE-415)"
+            ]
         );
     }
 
@@ -272,7 +343,7 @@ mod tests {
         assert_eq!(
             notes_lines(
                 &[ticket("GRE-415", None, &[])],
-                &[worked("web", 298, "a", "b"), worked("api", 90, "c", "d")]
+                &[worked("web", 298, "", "b"), worked("api", 90, " ", "d")]
             ),
             vec!["(GRE-415, api#90, web#298)"]
         );
@@ -289,6 +360,10 @@ mod tests {
                 &[],
                 &[worked("web", 2, "a", "b"), worked("web", 1, "c", "d")]
             ),
+            vec!["c (PR 1)", "a (PR 2)"]
+        );
+        assert_eq!(
+            notes_lines(&[], &[worked("web", 2, "", "b"), worked("web", 1, "", "d")]),
             vec!["(PRs 1, 2)"]
         );
     }
@@ -297,7 +372,7 @@ mod tests {
     fn a_key_linear_did_not_report_stays_a_pr() {
         assert_eq!(
             notes_lines(&[], &[worked("web", 5, "GRE-999 x", "main")]),
-            vec!["(PR 5)"]
+            vec!["GRE-999 x (PR 5)"]
         );
     }
 
@@ -329,7 +404,7 @@ mod tests {
         );
         assert_eq!(
             notes_lines(&[t], &[on_github(10)]),
-            vec!["T (GRE-1)", "(PR 10)"]
+            vec!["T (GRE-1)", "x (PR 10)"]
         );
     }
 
@@ -340,8 +415,101 @@ mod tests {
                 &[],
                 &[worked("web", 5, "a", "b"), reviewed("web", 5, "a", "b")]
             ),
-            vec!["(PR 5)"]
+            vec!["a (PR 5)"]
         );
+    }
+
+    #[test]
+    fn a_worked_pr_is_labeled_with_its_title() {
+        assert_eq!(
+            notes_lines(&[], &[worked("web", 685, "  Fix login redirect ", "x")]),
+            vec!["Fix login redirect (PR 685)"]
+        );
+    }
+
+    #[test]
+    fn lines_run_groups_then_titles_then_review_then_bare() {
+        let tickets = [
+            ticket("A-2", None, &[]),
+            ticket("A-1", Some("feature"), &[]),
+        ];
+        let prs = [
+            reviewed("web", 691, "r", "r"),
+            worked("web", 9, "", "n"),
+            worked("web", 8, "Later title", "n"),
+            worked("web", 7, "First title", "n"),
+        ];
+        assert_eq!(
+            notes_lines(&tickets, &prs),
+            vec![
+                "feature (A-1)",
+                "First title (PR 7)",
+                "Later title (PR 8)",
+                "review (PR 691)",
+                "(A-2, PR 9)"
+            ]
+        );
+    }
+
+    fn named(tickets: &[Ticket], prs: &[PrActivity], team: Option<&str>) -> Vec<String> {
+        keys_named_by_worked_prs(tickets, prs, team)
+    }
+
+    #[test]
+    fn a_worked_pr_names_its_ticket_in_branch_or_title() {
+        let branch = "feature/gre-302-implement-shared-auth-iap-assertion-oidc";
+        assert_eq!(
+            named(&[], &[worked("web", 685, "x", branch)], None),
+            ["GRE-302"]
+        );
+        assert_eq!(
+            named(&[], &[worked("web", 1, "GRE-302: x", "main")], None),
+            ["GRE-302"]
+        );
+        assert_eq!(
+            named(&[], &[worked("web", 1, "gre-302 x", "main")], None),
+            ["GRE-302"]
+        );
+    }
+
+    #[test]
+    fn named_keys_need_token_boundaries() {
+        let prs = [worked("web", 1, "gre-3x gre-30y 1a-5 gre--5", "x")];
+        assert_eq!(named(&[], &prs, None), Vec::<String>::new());
+    }
+
+    #[test]
+    fn named_keys_keep_first_seen_order_without_repeats() {
+        let prs = [
+            worked("web", 1, "ABC-2 and gre-9", "gre-9-x/abc-1"),
+            worked("web", 2, "abc-1", "main"),
+        ];
+        assert_eq!(named(&[], &prs, None), ["GRE-9", "ABC-1", "ABC-2"]);
+    }
+
+    #[test]
+    fn named_keys_honor_the_team_filter() {
+        let prs = [worked("web", 1, "GRE-1 ABC-2 GREX-3", "gre-4")];
+        assert_eq!(named(&[], &prs, Some("GRE")), ["GRE-4", "GRE-1"]);
+    }
+
+    #[test]
+    fn reviewed_prs_name_no_keys() {
+        assert_eq!(
+            named(&[], &[reviewed("web", 1, "GRE-302", "gre-302")], None),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn reported_keys_and_folded_prs_name_nothing() {
+        let t = ticket("GRE-302", Some("T"), &[]);
+        let prs = [worked("web", 1, "x", "gre-302-a")];
+        assert_eq!(named(&[t], &prs, None), Vec::<String>::new());
+        // Linear links the PR to GRE-1, so its other mention is not looked up.
+        let linked = ticket("GRE-1", Some("T"), &[pr("web", 2)]);
+        let prs = [worked("web", 2, "GRE-5 x", "main")];
+        assert_eq!(named(&[linked], &prs, None), Vec::<String>::new());
     }
 
     #[test]

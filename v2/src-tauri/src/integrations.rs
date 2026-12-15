@@ -179,6 +179,7 @@ pub fn move_legacy_linear_key(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::evidence::Ticket;
     use crate::github::{GitHubActivity, GitHubError, PrQuery, Verified};
     use crate::keychain::fakes::FakeVault;
     use crate::linear::{Activity, ActivityQuery, LinearError};
@@ -198,6 +199,13 @@ mod tests {
             _query: &ActivityQuery,
         ) -> Result<Activity, LinearError> {
             Ok(Activity::default())
+        }
+        async fn tickets_by_key(
+            &self,
+            _key: &str,
+            _keys: &[String],
+        ) -> Result<Vec<Ticket>, LinearError> {
+            Ok(Vec::new())
         }
     }
 

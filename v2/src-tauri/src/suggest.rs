@@ -40,6 +40,7 @@ pub async fn suggest(
         IntegrationConfig::Linear { team_key } if i.enabled => Some(team_key.clone()),
         _ => None,
     });
+    let lookup_team = linear_team.clone().flatten();
     let github_scope = project.integrations.iter().find_map(|i| match &i.config {
         IntegrationConfig::Github { owner, repos } if i.enabled => {
             Some((owner.trim().to_owned(), repos.clone()))
@@ -78,9 +79,11 @@ pub async fn suggest(
         notices.extend(notice.map(|message| Notice { source, message }));
     };
     let mut tickets = Vec::new();
+    let mut linear_ok = false;
     match linear_found {
         Some(Ok(found)) => {
             tickets = found.tickets;
+            linear_ok = true;
             note(IntegrationKind::Linear, found.notice);
         }
         Some(Err(message)) => note(IntegrationKind::Linear, Some(message)),
@@ -95,6 +98,15 @@ pub async fn suggest(
         Some(Err(message)) => note(IntegrationKind::Github, Some(message)),
         None => {}
     }
+    // Linear only reports tickets I touched there; fetch the ones my worked PRs name.
+    if linear_ok {
+        let keys = evidence::keys_named_by_worked_prs(&tickets, &prs, lookup_team.as_deref());
+        let secrets = vault.entry(&integration_user(project.id, IntegrationKind::Linear));
+        match linear::fetch_tickets(&secrets, linear_api, &keys).await {
+            Ok(found) => tickets.extend(found),
+            Err(message) => note(IntegrationKind::Linear, Some(message)),
+        }
+    }
     Suggested {
         lines: evidence::notes_lines(&tickets, &prs),
         notices,
@@ -104,7 +116,7 @@ pub async fn suggest(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::evidence::{PrActivity, PrRef, Role};
+    use crate::evidence::{PrActivity, PrRef, Role, Ticket};
     use crate::github::{GitHubActivity, GitHubError, Verified};
     use crate::keychain::fakes::FakeVault;
     use crate::linear::{Activity, IssueActivity, LinearError};
@@ -154,6 +166,21 @@ mod tests {
         asked: Mutex<Vec<ActivityQuery>>,
         failure: Option<LinearError>,
         meet: Option<Rendezvous>,
+        /// What the key lookup answers with, or its failure.
+        found: Vec<Ticket>,
+        lookup_failure: Option<LinearError>,
+        looked_up: Mutex<Vec<Vec<String>>>,
+        /// Reports no activity at all.
+        quiet: bool,
+    }
+
+    impl FakeLinear {
+        fn without_activity() -> Self {
+            Self {
+                quiet: true,
+                ..Self::default()
+            }
+        }
     }
 
     impl LinearApi for FakeLinear {
@@ -174,6 +201,9 @@ mod tests {
             if let Some(e) = &self.failure {
                 return Err(e.clone());
             }
+            if self.quiet {
+                return Ok(Activity::default());
+            }
             Ok(Activity {
                 issues: vec![IssueActivity {
                     identifier: "LABS-1".into(),
@@ -183,6 +213,17 @@ mod tests {
                 }],
                 truncated: false,
             })
+        }
+        async fn tickets_by_key(
+            &self,
+            _key: &str,
+            keys: &[String],
+        ) -> Result<Vec<Ticket>, LinearError> {
+            self.looked_up.lock().unwrap().push(keys.to_vec());
+            match &self.lookup_failure {
+                Some(e) => Err(e.clone()),
+                None => Ok(self.found.clone()),
+            }
         }
     }
 
@@ -354,7 +395,7 @@ mod tests {
             ..Default::default()
         };
         let got = run(&project(true, true, "acme"), &linear, &github);
-        assert_eq!(got.lines, vec!["(PR 5)".to_owned()]);
+        assert_eq!(got.lines, vec!["LABS-1 x (PR 5)".to_owned()]);
         assert_eq!(
             got.notices,
             vec![Notice {
@@ -411,6 +452,101 @@ mod tests {
         let got = run(&project(true, true, "acme"), &linear, &github);
         assert_eq!(got.notices, vec![]);
         assert_eq!(got.lines.len(), 2);
+    }
+
+    /// A worked PR on a branch that names GRE-302, which Linear didn't report.
+    fn gre_302_pr() -> PrActivity {
+        PrActivity {
+            head_branch: "feature/gre-302-implement-shared-auth".into(),
+            ..pr(685, "Shared auth", Role::Worked)
+        }
+    }
+
+    /// The project with Linear open to any team, since the PR's team isn't `LABS`.
+    fn any_team() -> Project {
+        let mut p = project(true, true, "acme");
+        p.integrations[0].config = IntegrationConfig::Linear { team_key: None };
+        p
+    }
+
+    /// Linear reports nothing; a lookup, if made, finds GRE-302.
+    fn quiet_linear() -> FakeLinear {
+        FakeLinear {
+            found: vec![Ticket {
+                key: "GRE-302".into(),
+                group: Some("feature".into()),
+                prs: vec![],
+            }],
+            ..FakeLinear::without_activity()
+        }
+    }
+
+    #[test]
+    fn a_worked_pr_brings_in_the_ticket_it_names() {
+        let linear = quiet_linear();
+        let github = FakeGitHub {
+            prs: vec![gre_302_pr(), pr(691, "Review", Role::Reviewed)],
+            ..Default::default()
+        };
+        let got = run(&any_team(), &linear, &github);
+        assert_eq!(got.lines, ["feature (GRE-302)", "review (PR 691)"]);
+        assert_eq!(got.notices, vec![]);
+        assert_eq!(*linear.looked_up.lock().unwrap(), [["GRE-302"]]);
+    }
+
+    #[test]
+    fn no_lookup_when_linear_is_off_or_failed() {
+        let github = || FakeGitHub {
+            prs: vec![gre_302_pr()],
+            ..Default::default()
+        };
+        let off = quiet_linear();
+        let got = run(&project(false, true, "acme"), &off, &github());
+        assert_eq!(got.lines, ["Shared auth (PR 685)"]);
+        assert!(off.looked_up.lock().unwrap().is_empty());
+
+        let failed = FakeLinear {
+            failure: Some(LinearError::RateLimited),
+            ..quiet_linear()
+        };
+        run(&any_team(), &failed, &github());
+        assert!(failed.looked_up.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_failed_lookup_is_a_notice_and_the_pr_keeps_its_title() {
+        let linear = FakeLinear {
+            lookup_failure: Some(LinearError::RateLimited),
+            ..quiet_linear()
+        };
+        let github = FakeGitHub {
+            prs: vec![gre_302_pr()],
+            ..Default::default()
+        };
+        let got = run(&any_team(), &linear, &github);
+        assert_eq!(got.lines, ["Shared auth (PR 685)"]);
+        assert_eq!(
+            got.notices,
+            vec![Notice {
+                source: IntegrationKind::Linear,
+                message: LinearError::RateLimited.to_string(),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_reviewed_pr_naming_a_key_triggers_no_lookup() {
+        let linear = quiet_linear();
+        let github = FakeGitHub {
+            prs: vec![PrActivity {
+                role: Role::Reviewed,
+                ..gre_302_pr()
+            }],
+            ..Default::default()
+        };
+        let got = run(&any_team(), &linear, &github);
+        assert_eq!(got.lines, ["review (PR 685)"]);
+        assert!(linear.looked_up.lock().unwrap().is_empty());
     }
 
     #[test]

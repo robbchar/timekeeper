@@ -340,15 +340,23 @@ Nothing is ever written to either.
   is linked to that ticket, or the ticket key is a whole token in the PR's branch or title (so
   `gre-406-tasking` matches `GRE-406`). This holds for reviewed PRs too; only reviews with no Linear
   work get their own line. Then:
-  - unmatched reviewed PRs go on one `review (…)` line after the label groups;
-  - unmatched worked PRs follow the keys on the bare line, e.g. `(GRE-415, PR 298)`;
-  - a PR that names a ticket Linear didn't report still shows as a PR;
+  - each unmatched worked PR gets its own line named by its title, e.g. `Fix login redirect (PR 685)`,
+    after the label groups (a PR with no title falls back to the bare line);
+  - unmatched reviewed PRs go on one `review (…)` line after those;
+  - the bare line `(…)` comes last: tickets with no label or project, e.g. `(GRE-415, PR 298)`;
+  - **Ticket lookup.** Linear only reports tickets you touched there, so before merging, Suggest
+    reads the ticket keys (`GRE-302`, whole tokens, any case) that unmatched _worked_ PRs name in
+    their branch or title, keeps those in the project's team (if set) and fetches them from Linear
+    in one request (`issues` filtered by team key and number, passed as variables). Found tickets
+    join the list, so the PR folds into them. A reviewed PR never brings a ticket in. The lookup
+    runs only when Linear is enabled and its fetch succeeded; if it fails, a Linear notice is shown
+    and the PR keeps its title line;
   - PRs read generically (`PR 302`, `PRs 302, 310`) while a line holds one repo, and as
     `web#302, api#88` once it holds more than one; they sort by repo, then number.
 - **Notices.** A source that fails (no credential, token refused or expired, rate limited, offline,
   can't see the org or repos) or is truncated becomes a notice naming it, shown beside the button
   and never added to the notes. The other source's lines are still used; if Linear fails, GitHub
-  PRs fall back to the unmatched rules above.
+  PRs fall back to the unmatched rules above (no lookup).
 - **Late replies** go to the notes editor as it is when they arrive (`SuggestButton` calls the
   latest callback). The timer panel keys the button to its target entry, so a reply for an entry
   you've switched away from is dropped.
