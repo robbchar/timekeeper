@@ -382,6 +382,9 @@ reach into another organization. This section is written to be shared with that 
   only, per `deny.toml`) and `npm audit` on every change and weekly.
 - CI actions are pinned to commits and run with a read-only token and no secrets. CI builds
   nothing that gets installed: the app is built and installed locally by its one user.
+- The repository has Dependabot alerts, secret scanning and push protection on: GitHub flags
+  known-vulnerable dependencies, scans the code and its history for committed credentials, and
+  blocks any push that contains one.
 
 **Limits**
 
