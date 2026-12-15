@@ -343,7 +343,8 @@ Nothing is ever written to either.
   - each unmatched worked PR gets its own line named by its title, e.g. `Fix login redirect (PR 685)`,
     after the label groups (a PR with no title falls back to the bare line);
   - unmatched reviewed PRs go on one `review (…)` line after those;
-  - the bare line `(…)` comes last: tickets with no label or project, e.g. `(GRE-415, PR 298)`;
+  - the bare line `(…)` comes last: tickets with no label or project, plus any untitled PRs,
+    e.g. `(GRE-415)`;
   - **Ticket lookup.** Linear only reports tickets you touched there, so before merging, Suggest
     reads the ticket keys (`GRE-302`, whole tokens, any case) that unmatched _worked_ PRs name in
     their branch or title, keeps those in the project's team (if set) and fetches them from Linear

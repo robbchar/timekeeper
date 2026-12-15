@@ -154,11 +154,12 @@ and open <http://localhost:1420>.
   (commits, merging or commenting on your own PR), named by its title, e.g.
   `Fix login redirect (PR 298)`, then a `review (PRs 302, 310)` line for ones you only reviewed. A
   worked PR whose branch or title names a ticket Linear didn't report fetches that ticket, so it
-  shows as the ticket. A PR whose ticket Linear reported shows as the ticket only; PRs from several repos on one line read `web#302, api#88`. Issues you only
-  created or were assigned are left out. It never replaces what you wrote; in the day list it
-  opens the notes so you can trim the lines before they save. If a source fails, a notice beside
-  the button says so and the other source's lines still appear. Commits you push to a colleague's
-  PR are found only if the PR also involves you.
+  shows as the ticket. A PR whose ticket Linear reported shows as the ticket only; PRs from several
+  repos on one line read `web#302, api#88`. Issues you only created or were assigned are left
+  out. It never replaces what you wrote; in the day list it opens the notes so you can trim the
+  lines before they save. If a source fails, a notice beside the button says so and the other
+  source's lines still appear. Commits you push to a colleague's PR are found only if the PR also
+  involves you.
 
 ## Tests
 
