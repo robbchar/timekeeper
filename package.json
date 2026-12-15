@@ -16,7 +16,8 @@
     "test": "vitest --run",
     "smoke:windows": "tauri build --debug --no-bundle && node scripts/smoke-windows.ts",
     "tauri": "tauri",
-    "icons": "tauri icon src-tauri/icons/icon.svg && node -e \"for (const p of ['android', 'ios', '64x64.png']) require('fs').rmSync('src-tauri/icons/' + p, { recursive: true, force: true })\""
+    "icons": "tauri icon src-tauri/icons/icon.svg && node -e \"for (const p of ['android', 'ios', '64x64.png']) require('fs').rmSync('src-tauri/icons/' + p, { recursive: true, force: true })\"",
+    "prepare": "husky"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",
@@ -37,11 +38,21 @@
     "eslint": "^9.39.5",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.13.0",
+    "husky": "^9.1.7",
     "jsdom": "^30.1.2",
+    "lint-staged": "^17.7.0",
     "prettier": "^3.9.10",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.71.1",
     "vite": "^8.0.16",
     "vitest": "^5.0.3"
+  },
+  "lint-staged": {
+    "*.{ts,tsx}": [
+      "eslint --fix --no-warn-ignored",
+      "prettier --write"
+    ],
+    "*.{js,json,css,md,yml,yaml}": "prettier --write",
+    "*.rs": "rustfmt --edition 2021"
   }
 }

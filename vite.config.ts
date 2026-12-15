@@ -8,10 +8,12 @@ const host = process.env.TAURI_DEV_HOST;
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react()],
-  // Inline config stops Vite searching parent dirs and finding v1's postcss.config.js.
+  // Inline config stops Vite searching parent dirs for a PostCSS config.
   css: { postcss: {} },
   test: {
     environment: "jsdom",
+    // v1/ is the retired app; its tests don't run here.
+    include: ["src/**/*.test.{ts,tsx}"],
     setupFiles: ["src/test-setup.ts"],
     // A zone with DST, so date tests cover clock changes on every machine.
     env: { TZ: "America/New_York" },
@@ -35,7 +37,7 @@ export default defineConfig(() => ({
       : undefined,
     watch: {
       // 3. tell Vite to ignore watching `src-tauri`
-      ignored: ["**/src-tauri/**", "**/core/**", "**/target/**"],
+      ignored: ["**/src-tauri/**", "**/core/**", "**/target/**", "**/v1/**"],
     },
   },
 }));

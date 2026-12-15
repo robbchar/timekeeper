@@ -3,15 +3,9 @@ name: v2
 on:
   pull_request:
     branches: [main]
-    paths:
-      - "v2/**"
-      - ".github/workflows/v2.yml"
   # Runs on main seed the caches that PRs restore from.
   push:
     branches: [main]
-    paths:
-      - "v2/**"
-      - ".github/workflows/v2.yml"
 
 # Nothing here writes to the repo, so a compromised step only gets a read-only token.
 permissions:
@@ -20,10 +14,6 @@ permissions:
 concurrency:
   group: v2-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-defaults:
-  run:
-    working-directory: v2
 
 jobs:
   linux:
@@ -36,7 +26,7 @@ jobs:
           # Keeps the token out of .git/config, where build scripts could read it.
           persist-credentials: false
 
-      # Installs the toolchain and components pinned in v2/rust-toolchain.toml.
+      # Installs the toolchain and components pinned in rust-toolchain.toml.
       - name: Install Rust toolchain
         run: rustup toolchain install
 
@@ -49,15 +39,12 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev pkg-config dbus gnome-keyring
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: v2
 
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version-file: v2/.nvmrc
+          node-version-file: .nvmrc
           cache: "npm"
-          cache-dependency-path: v2/package-lock.json
 
       - name: Install dependencies
         run: npm ci
@@ -106,8 +93,6 @@ jobs:
         run: rustup toolchain install
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: v2
 
       # generate_context! only needs the frontend dir to exist.
       - name: Stub frontend dist

@@ -11,6 +11,7 @@ Tauri 2 + React/TypeScript + SQLite. A tray-first time tracker. It replaced the 
 core/        Pure Rust: schema, v1 import, timer, totals. No GUI dependencies.
 src-tauri/   Tauri shell: tray icon, window, the commands the UI calls.
 src/         React UI. `api.ts` is the only file that talks to the backend.
+v1/          The retired Electron app, frozen at tag `v1-final`. Nothing builds or tests it.
 ```
 
 ## Run it (Windows)
@@ -24,10 +25,11 @@ One-time prerequisites:
 4. **Node 26**: pinned in `.nvmrc` (`nvm use` / `fnm use`); `npm install` refuses older versions.
 5. The Rust version is pinned in `rust-toolchain.toml`; rustup installs it on first build.
 
-Then, from this folder:
+Then, from the repo root:
 
 ```bash
 npm install
+npm run prepare        # once per clone: installs the pre-commit hook
 npm run tauri dev      # first build takes a few minutes; later ones are fast
 ```
 

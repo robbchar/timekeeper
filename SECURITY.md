@@ -13,10 +13,10 @@ advisory, and credit you in it if you want.
 
 ## Supported versions
 
-| Version                                  | Supported                               |
-| ---------------------------------------- | --------------------------------------- |
-| v2 (`v2/`, Tauri), current `main`        | Yes                                     |
-| v1 (Electron app at the repository root) | Serious issues only; it's being retired |
+| Version                                        | Supported            |
+| ---------------------------------------------- | -------------------- |
+| 2.x (Tauri, repository root), current `main`   | Yes                  |
+| v1 (Electron, `v1/`, frozen at tag `v1-final`) | No; retired at 2.0.0 |
 
 There are no published builds. The app is built from source and installed locally, so a fix
 ships as a commit to `main`.
@@ -39,11 +39,11 @@ Out of scope:
   the credential store, or a crafted TimeKeeper or v1 database. That user can already read
   everything the app can.
 - An unprotected Linux keyring. That's a known limit; see the design notes below.
-- Advisories ignored in [`v2/deny.toml`](v2/deny.toml), each with a reason and an expiry, unless
+- Advisories ignored in [`deny.toml`](deny.toml), each with a reason and an expiry, unless
   you can show the app reaches them.
 - Tokens created with broader scopes than the recommended ones.
 
 ## How it's built
 
 Where credentials live, what the app can reach, the supply-chain checks and the known limits are in
-[v2/ARCHITECTURE.md → Security](v2/ARCHITECTURE.md#security).
+[ARCHITECTURE.md → Security](ARCHITECTURE.md#security).

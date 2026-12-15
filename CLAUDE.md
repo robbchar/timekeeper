@@ -1,7 +1,8 @@
 # TimeKeeper
 
-The Tauri 2 rewrite of TimeKeeper: a Rust `core` crate, a thin Tauri shell and a React/TypeScript UI,
-with SQLite for storage. It is a separate app from v1 at the repo root; v1's rules don't apply here.
+TimeKeeper: a Rust `core` crate, a thin Tauri shell and a React/TypeScript UI, with SQLite for
+storage. `v1/` holds the retired Electron app, frozen at tag `v1-final`: nothing here applies to
+it, and it takes no new changes.
 
 Read [ARCHITECTURE.md](ARCHITECTURE.md) before changing the data model, the commands or anything that
 crosses the Rust↔UI boundary. Run instructions are in the [README](README.md).
@@ -59,7 +60,7 @@ Add the key to `UI_SETTINGS` in `src-tauri/src/lib.rs`, then handle its default 
 
 ## Testing
 
-From `v2/`:
+From the repo root:
 
 ```bash
 cargo test -p timekeeper-core   # core: schema, timer, totals, import
@@ -71,6 +72,10 @@ npm run typecheck               # src/ and scripts/; `npm run build` checks src/
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 ```
+
+A pre-commit hook (husky + lint-staged) runs ESLint, Prettier and rustfmt on staged files.
+`.npmrc` sets `ignore-scripts`, so `npm ci` doesn't install it: run `npm run prepare` once per
+clone.
 
 `npm test` already passes `--run`; calling `npx vitest` directly needs it too, or it starts watch
 mode. UI tests run in `America/New_York`, so date tests cross a DST change on every machine.
@@ -93,7 +98,7 @@ go to `App`'s error banner through the components' `onError` prop; so do uncaugh
 unhandled rejections, via window listeners in `App`. Render errors are caught by `ErrorBoundary` in
 `main.tsx`, which shows the error, its stacks and a Reload button.
 
-CI (`.github/workflows/v2.yml`) runs all of the above on PRs touching `v2/`, plus shell-crate
+CI (`.github/workflows/v2.yml`) runs all of the above on every PR, plus shell-crate
 clippy, core tests and shell tests on Windows, where the registry and Credential Manager tests run
 for real. Clippy warnings fail the build. Clippy needs `dist/` to exist, so run `npm run build` first.
 Cargo runs with `--locked`, so a version bump without `cargo update` fails CI.

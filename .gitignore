@@ -26,3 +26,12 @@ dist-ssr
 # Rust
 target/
 src-tauri/gen/schemas/
+
+# Databases (never commit real time data)
+*.db
+*.sqlite
+*.sqlite3
+
+.claude/
+.ignored/
+.superpowers/

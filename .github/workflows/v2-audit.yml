@@ -5,14 +5,8 @@ name: v2 audit
 on:
   pull_request:
     branches: [main]
-    paths:
-      - "v2/**"
-      - ".github/workflows/v2-audit.yml"
   push:
     branches: [main]
-    paths:
-      - "v2/**"
-      - ".github/workflows/v2-audit.yml"
   # Advisories arrive without any change here; a failed run emails the repo owner.
   schedule:
     - cron: "17 6 * * 1"
@@ -23,10 +17,6 @@ permissions:
 concurrency:
   group: v2-audit-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-defaults:
-  run:
-    working-directory: v2
 
 jobs:
   cargo-deny:
@@ -42,13 +32,11 @@ jobs:
 
       # Caches ~/.cargo/bin, so cargo-deny is only compiled when its version changes.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: v2
 
       - name: Install cargo-deny
         run: cargo install cargo-deny --locked --version 0.22.3
 
-      # Policy in v2/deny.toml. Covers every target's crates, Linux-only ones included.
+      # Policy in deny.toml. Covers every target's crates, Linux-only ones included.
       - name: cargo deny
         run: cargo deny check advisories sources
 
