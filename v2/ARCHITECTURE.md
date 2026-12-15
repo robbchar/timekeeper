@@ -354,10 +354,12 @@ reach into another organization. This section is written to be shared with that 
   plain-file fallback.
 - A credential is checked with the service before it is stored, and is never written to the
   database, settings, backups or logs. The UI never receives it: it gets the last four characters,
-  the account name and the expiry. Error messages hold fixed text or the service's own reply,
-  never the request.
-- Removing an integration deletes its credential. On a dual-boot machine each OS keeps its own
-  copy; the database that moves between them holds none.
+  plus, after Save or Test, the account name and (for a GitHub token) the expiry. Error messages
+  can carry the service's reply or a network or OS error, but never the credential.
+- Removing an integration deletes its credential from the OS it's removed on. Turning an
+  integration off, or archiving its project, keeps the credential. On a dual-boot machine each OS
+  keeps its own copy, and the database that moves between them holds none. Revoking the credential
+  at Linear or GitHub is the way to be sure no copy still works.
 
 **What the app can reach**
 
@@ -380,8 +382,9 @@ reach into another organization. This section is written to be shared with that 
   toolchain is pinned in `rust-toolchain.toml`.
 - `.github/workflows/v2-audit.yml` runs `cargo deny` (RustSec advisories; crates from crates.io
   only, per `deny.toml`) and `npm audit` on every change and weekly.
-- CI actions are pinned to commits and run with a read-only token and no secrets. CI builds
-  nothing that gets installed: the app is built and installed locally by its one user.
+- v2's workflows pin their actions to commits. Every workflow in the repository runs with a
+  read-only token and no secrets. CI builds nothing that gets installed: the app is built and
+  installed locally by its one user.
 - The repository has Dependabot alerts, secret scanning and push protection on: GitHub flags
   known-vulnerable dependencies, scans the code and its history for committed credentials, and
   blocks any push that contains one.
