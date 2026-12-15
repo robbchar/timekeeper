@@ -4,7 +4,10 @@ import reactHooks from "eslint-plugin-react-hooks";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
-  { ignores: ["dist", "src-tauri", "core", "target", "v1"] },
+  // Local tool folders hold other checkouts (.claude/worktrees); ESLint does not read .gitignore.
+  {
+    ignores: ["dist", "src-tauri", "core", "target", "v1", ".claude", ".ignored", ".superpowers"],
+  },
   {
     extends: [
       js.configs.recommended,
