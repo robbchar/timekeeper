@@ -1,0 +1,11 @@
+# `cargo deny check advisories sources`, run by .github/workflows/v2-audit.yml.
+
+[advisories]
+# Defaults: vulnerabilities fail at any depth; unmaintained and unsound crates only when direct.
+# Ignore with a reason and expiry: { id = "RUSTSEC-…", reason = "…", expiry = "2027-01-31" }
+ignore = []
+
+[sources]
+# crates.io only: no git dependencies or other registries.
+unknown-registry = "deny"
+unknown-git = "deny"

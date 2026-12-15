@@ -5,6 +5,7 @@ mod idle;
 mod keychain;
 mod linear;
 mod login;
+mod navigation;
 mod overrides;
 mod suggest;
 
@@ -1171,6 +1172,10 @@ pub fn run() {
     if cfg!(debug_assertions) {
         for_debug(context.config_mut());
     }
+    // Only `tauri dev` loads the UI from the dev server; every other build serves it bundled.
+    let dev_url = tauri::is_dev()
+        .then(|| context.config().build.dev_url.clone())
+        .flatten();
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             // A login launch while already running leaves the window as it is. Before setup has
@@ -1180,6 +1185,7 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(navigation::guard(dev_url))
         .setup(|app| setup(app).inspect_err(|e| startup_failed(app.handle(), e.as_ref())))
         .on_window_event(|window, event| {
             // The tray is the app; closing the window just hides it.
