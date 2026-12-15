@@ -1352,6 +1352,15 @@ mod tests {
     }
 
     #[test]
+    fn installs_as_timekeeper_under_the_same_identifier() {
+        let config: tauri::Config =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        // A new productName installs beside the old app; a new identifier loses the data folder.
+        assert_eq!(config.product_name.as_deref(), Some("TimeKeeper"));
+        assert_eq!(config.identifier, "dev.cathedraltree.timekeeper");
+    }
+
+    #[test]
     fn debug_builds_get_their_own_identifier_and_window_title() {
         let mut config: tauri::Config =
             serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();

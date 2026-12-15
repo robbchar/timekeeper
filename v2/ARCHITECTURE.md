@@ -1,6 +1,6 @@
-# TimeKeeper v2 architecture
+# TimeKeeper architecture
 
-How v2 is put together and the rules that keep it that way. For running the app and what it does
+How TimeKeeper is put together and the rules that keep it that way. For running the app and what it does
 for the user, see the [README](README.md). For the checklist when changing code, see
 [CLAUDE.md](CLAUDE.md).
 
