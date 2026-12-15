@@ -463,7 +463,8 @@ describe('ProjectsPage', () => {
 
     const editHeading = await screen.findByRole('heading', { name: /edit project/i });
     const editForm = editHeading.closest('form') as HTMLFormElement;
-    const editInput = screen.getByRole('textbox', { name: /project name/i });
+    // The modal fills in the name in an effect; typing before it runs gets overwritten
+    const editInput = await screen.findByDisplayValue('Project Two');
     fireEvent.change(editInput, { target: { value: 'Project One' } });
     const saveButton = within(editForm).getByRole('button', { name: /save changes/i });
     fireEvent.click(saveButton);
@@ -626,9 +627,9 @@ describe('ProjectsPage', () => {
       expect(screen.getByText('Tagged Project')).toBeInTheDocument();
     });
 
-    // Card should initially show existing tag
+    // Card tags load in an effect after the name renders
     const card = screen.getByTestId('project-card-1');
-    expect(within(card).getByText('Frontend')).toBeInTheDocument();
+    expect(await within(card).findByText('Frontend')).toBeInTheDocument();
 
     // Open edit modal
     const editButton = within(card).getByRole('button', { name: /edit project/i });
@@ -636,6 +637,8 @@ describe('ProjectsPage', () => {
 
     const editHeading = await screen.findByRole('heading', { name: /edit project/i });
     const editForm = editHeading.closest('form') as HTMLFormElement;
+    // The modal fills in name and tags in one effect; a click before it runs gets overwritten
+    await screen.findByDisplayValue('Tagged Project');
 
     // Select an additional tag
     const backendChip = screen.getByText('Backend');
