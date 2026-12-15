@@ -49,11 +49,16 @@ and open <http://localhost:1420>.
 ## Install, upgrade, uninstall (Windows)
 
 - **Install**: run the setup exe. It installs for the current user only (no admin prompt) into
-  `%LOCALAPPDATA%\TimeKeeper`, with a Start menu shortcut.
+  `%LOCALAPPDATA%\TimeKeeper`, with a Start menu shortcut. If v1 (the Electron "TimeKeeper") is
+  still installed, uninstall it first: it uses the same shortcut names, so installing over it
+  leaves two "TimeKeeper" entries in Apps, and removing v1 afterwards deletes the shortcuts.
 - **Upgrade**: run a newer setup exe. When its version is higher, it offers to uninstall the old
   build first, which opens the old uninstaller. Either answer keeps your data as long as you leave
   "Delete the application data" unticked there. A build that changes the database's schema copies
-  the database to `Documents\TimeKeeper backups` before it updates it.
+  the database to `Documents\TimeKeeper backups` before it updates it. Builds before 2.0.0 were
+  named "TimeKeeper v2", and the installer looks for the old install by name, so it won't offer
+  to remove one. Uninstall "TimeKeeper v2" yourself first, leaving "Delete the application data"
+  unticked; otherwise both stay installed and both start at login.
 - **Uninstall**: Settings → Apps → TimeKeeper. Your data is kept unless you tick "Delete the
   application data", which removes `%APPDATA%\dev.cathedraltree.timekeeper`. Backups in Documents
   are never touched. It also removes the start-at-login entry.
@@ -73,8 +78,6 @@ and open <http://localhost:1420>.
   - The old install's folder is read from `HKCU\Software\<publisher>\<productName>`, so a new
     publisher breaks "uninstall before installing" ("Unable to uninstall!"). Choosing "Do not
     uninstall" gets past it once.
-  - 2.0.0 renamed the app from "TimeKeeper v2" to "TimeKeeper". To upgrade an older install,
-    uninstall "TimeKeeper v2" first, leaving "Delete the application data" unticked.
 
 ## Your data
 
