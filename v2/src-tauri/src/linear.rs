@@ -295,15 +295,16 @@ fn split_key(key: &str) -> Option<(&str, u64)> {
     Some((team, number.parse().ok()?))
 }
 
-/// One filter clause per key, as variables, so nothing typed by the user becomes query text.
+/// `id in [keys]` takes identifiers and skips unknown ones; `issue(id:)` fails the whole query on
+/// one. Keys go in as variables, so nothing typed by the user becomes query text.
 fn tickets_body(keys: &[String]) -> Value {
-    let clauses: Vec<Value> = keys
+    let keys: Vec<&str> = keys
         .iter()
-        .filter_map(|k| split_key(k))
+        .map(String::as_str)
+        .filter(|k| split_key(k).is_some())
         .take(MAX_LOOKUP)
-        .map(|(team, number)| json!({ "team": { "key": { "eq": team } }, "number": { "eq": number } }))
         .collect();
-    json!({ "query": TICKETS_QUERY, "variables": { "filter": { "or": clauses } } })
+    json!({ "query": TICKETS_QUERY, "variables": { "filter": { "id": { "in": keys } } } })
 }
 
 /// The issues in a `TICKETS_QUERY` reply, grouped like `IssueActivity::ticket`.
@@ -507,9 +508,13 @@ pub async fn fetch_tickets(
         return Ok(Vec::new());
     }
     let key = secrets.get()?.ok_or(NO_KEY)?;
-    api.tickets_by_key(&key, keys)
+    let mut found = api
+        .tickets_by_key(&key, keys)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    // Linear once ignored part of a filter and sent its 50 newest; keep only what was asked.
+    found.retain(|t| keys.iter().any(|k| k.eq_ignore_ascii_case(&t.key)));
+    Ok(found)
 }
 
 /// The name of the user the saved key belongs to.
@@ -1056,15 +1061,12 @@ mod tests {
     }
 
     #[test]
-    fn tickets_body_filters_each_key_by_team_and_number_in_variables() {
+    fn tickets_body_filters_by_identifier_in_variables() {
         let keys = ["GRE-302".to_owned(), "LABS-7".to_owned(), "bad".to_owned()];
         let body = tickets_body(&keys);
         assert_eq!(
             body["variables"]["filter"],
-            json!({ "or": [
-                { "team": { "key": { "eq": "GRE" } }, "number": { "eq": 302 } },
-                { "team": { "key": { "eq": "LABS" } }, "number": { "eq": 7 } },
-            ] })
+            json!({ "id": { "in": ["GRE-302", "LABS-7"] } })
         );
         let query = body["query"].as_str().unwrap();
         assert!(query.starts_with("query Tickets($filter: IssueFilter!)"));
@@ -1141,6 +1143,29 @@ mod tests {
         assert!(api.looked_up.lock().unwrap().is_empty());
         block_on(fetch_tickets(&secrets, &api, &["GRE-1".to_owned()])).unwrap();
         assert_eq!(*api.looked_up.lock().unwrap(), [["GRE-1"]]);
+    }
+
+    #[test]
+    fn fetch_tickets_keeps_only_the_keys_asked_for() {
+        let secrets = keychain();
+        secrets.set("lin_api_saved").unwrap();
+        let ticket = |key: &str| Ticket {
+            key: key.into(),
+            group: Some("feature".into()),
+            prs: vec![],
+        };
+        let api = FakeLinear {
+            tickets: Ok(vec![
+                ticket("GRE-419"),
+                ticket("GRE-302"),
+                ticket("GRE-370"),
+            ]),
+            ..FakeLinear::replying(Ok("Robb"))
+        };
+        assert_eq!(
+            block_on(fetch_tickets(&secrets, &api, &["gre-302".to_owned()])),
+            Ok(vec![ticket("GRE-302")])
+        );
     }
 
     #[test]

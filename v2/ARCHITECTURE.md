@@ -348,8 +348,9 @@ Nothing is ever written to either.
   - **Ticket lookup.** Linear only reports tickets you touched there, so before merging, Suggest
     reads the ticket keys (`GRE-302`, whole tokens, any case) that unmatched _worked_ PRs name in
     their branch or title, keeps those in the project's team (if set) and fetches them from Linear
-    in one request (`issues` filtered by team key and number, passed as variables). Found tickets
-    join the list, so the PR folds into them. A reviewed PR never brings a ticket in. The lookup
+    in one request (`issues` filtered by `id in [keys]`, which takes identifiers, passed as
+    variables; unknown keys just don't come back). Only tickets whose key was asked for are kept.
+    Found tickets join the list, so the PR folds into them. A reviewed PR never brings a ticket in. The lookup
     runs only when Linear is enabled and its fetch succeeded; if it fails, a Linear notice is shown
     and the PR keeps its title line;
   - PRs read generically (`PR 302`, `PRs 302, 310`) while a line holds one repo, and as
