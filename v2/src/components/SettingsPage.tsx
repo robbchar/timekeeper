@@ -1,6 +1,6 @@
 import { api, ImportReport, Snapshot } from "../api";
 import { DATE_FORMATS, DateFormat, DURATION_FORMATS, DurationFormat, formatShort } from "../format";
-import { LinearSettings } from "./LinearSettings";
+import { IntegrationsSettings } from "./IntegrationsSettings";
 import { ProjectSettings } from "./ProjectSettings";
 import { StartAtLogin } from "./StartAtLogin";
 import { useBusyAction } from "./useBusyAction";
@@ -66,6 +66,8 @@ export function SettingsPage({ snapshot, onSetting, onChanged, onError }: Props)
         onChanged={onChanged}
         onError={onError}
       />
+
+      <IntegrationsSettings projects={snapshot.projects} onChanged={onChanged} onError={onError} />
 
       <section className="panel">
         <h2>Copying</h2>
@@ -141,8 +143,6 @@ export function SettingsPage({ snapshot, onSetting, onChanged, onError }: Props)
           </p>
         </section>
       )}
-
-      <LinearSettings projects={snapshot.projects} onChanged={onChanged} onError={onError} />
 
       <StartAtLogin onError={onError} />
 

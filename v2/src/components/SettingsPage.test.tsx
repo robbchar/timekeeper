@@ -3,12 +3,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api, ImportReport, Snapshot } from "../api";
 import { SettingsPage } from "./SettingsPage";
 
-vi.mock("../api", () => ({
+vi.mock("../api", async (importActual) => ({
+  ...(await importActual<typeof import("../api")>()),
   api: {
     importV1Again: vi.fn(),
     backupNow: vi.fn(),
     startAtLogin: vi.fn(() => Promise.resolve(null)),
-    linearKeyStatus: vi.fn(() => Promise.resolve(null)),
   },
 }));
 
@@ -212,5 +212,26 @@ describe("SettingsPage: idle time", () => {
     renderPage({ ...snapshot, idleSupported: false });
     expect(screen.queryByText("Idle time")).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Ask after" })).toBeNull();
+  });
+});
+
+describe("SettingsPage: integrations", () => {
+  it("lists the Integrations section with each active project", () => {
+    renderPage({
+      ...snapshot,
+      projects: [
+        {
+          id: 1,
+          name: "Elevate",
+          color: "teal",
+          archived: false,
+          integrations: [],
+          roundingMinutes: null,
+          roundingMode: "nearest",
+        },
+      ],
+    });
+    expect(screen.getByRole("heading", { name: "Integrations" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Add integration to Elevate")).toBeInTheDocument();
   });
 });

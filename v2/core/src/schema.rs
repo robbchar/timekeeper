@@ -74,6 +74,21 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     ALTER TABLE projects ADD COLUMN rounding_mode TEXT NOT NULL DEFAULT 'nearest'
         CHECK (rounding_mode IN ('up', 'nearest', 'down'));
     "#,
+    // 5: integrations per project; Linear's columns move in, credentials stay in the keychain
+    r#"
+    CREATE TABLE project_integrations (
+        project_id INTEGER NOT NULL REFERENCES projects(id),
+        kind TEXT NOT NULL,              -- IntegrationKind; checked in Rust so new kinds need no migration
+        enabled INTEGER NOT NULL DEFAULT 1,
+        config TEXT NOT NULL,            -- IntegrationConfig as JSON
+        PRIMARY KEY (project_id, kind)
+    );
+    INSERT INTO project_integrations (project_id, kind, enabled, config)
+        SELECT id, 'linear', linear_enabled, json_object('kind', 'linear', 'teamKey', linear_team_key)
+        FROM projects WHERE linear_enabled = 1 OR linear_team_key IS NOT NULL;
+    ALTER TABLE projects DROP COLUMN linear_enabled;
+    ALTER TABLE projects DROP COLUMN linear_team_key;
+    "#,
 ];
 
 pub const CURRENT_VERSION: i64 = MIGRATIONS.len() as i64;

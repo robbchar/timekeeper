@@ -17,8 +17,7 @@ const acme: Project = {
   name: "Acme",
   color: "teal",
   archived: false,
-  linearEnabled: false,
-  linearTeamKey: null,
+  integrations: [],
   roundingMinutes: null,
   roundingMode: "nearest",
 };
@@ -27,8 +26,7 @@ const old: Project = {
   name: "Old client",
   color: "gold",
   archived: true,
-  linearEnabled: false,
-  linearTeamKey: null,
+  integrations: [],
   roundingMinutes: null,
   roundingMode: "nearest",
 };

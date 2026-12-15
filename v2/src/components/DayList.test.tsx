@@ -1,9 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { api, Entry, Project, Suggestion } from "../api";
+import { api, Entry, Integration, Project, Suggested } from "../api";
 import { DayList } from "./DayList";
 
-vi.mock("../api", () => ({
+vi.mock("../api", async (importActual) => ({
+  suggestsNotes: (await importActual<typeof import("../api")>()).suggestsNotes,
   api: {
     setNotes: vi.fn(() => Promise.resolve()),
     setEntrySeconds: vi.fn(() => Promise.resolve()),
@@ -11,9 +12,7 @@ vi.mock("../api", () => ({
     start: vi.fn(() => Promise.resolve()),
     stop: vi.fn(() => Promise.resolve()),
     copy: vi.fn(),
-    suggestNotes: vi.fn(() =>
-      Promise.resolve([{ source: "linear", lines: ["LABS-1 T — commented"], notice: null }]),
-    ),
+    suggestNotes: vi.fn(() => Promise.resolve({ lines: ["LABS-1 T — commented"], notices: [] })),
   },
 }));
 
@@ -33,8 +32,7 @@ const acme: Project = {
   name: "Acme",
   color: null,
   archived: false,
-  linearEnabled: false,
-  linearTeamKey: null,
+  integrations: [],
   roundingMinutes: null,
   roundingMode: "nearest",
 };
@@ -345,24 +343,37 @@ describe("DayList deleting", () => {
   });
 });
 
-describe("DayList Linear suggestions", () => {
+describe("DayList Suggest", () => {
   beforeEach(() => {
     vi.mocked(api.setNotes).mockClear();
     vi.mocked(api.suggestNotes).mockClear();
   });
 
-  const linear = [{ ...acme, linearEnabled: true }];
+  const on = (kind: "linear" | "github", enabled = true): Integration => ({
+    enabled,
+    config: kind === "linear" ? { kind, teamKey: null } : { kind, owner: "acme-co", repos: [] },
+  });
+  const linear = [{ ...acme, integrations: [on("linear")] }];
 
-  it("is only offered for entries of projects with Linear turned on", () => {
+  it("is offered when any integration is enabled, and only then", () => {
     const { rerender } = render(list(entry, vi.fn()));
-    expect(screen.queryByRole("button", { name: "Suggest from Linear" })).toBeNull();
+    const suggest = () => screen.queryByRole("button", { name: "Suggest" });
+    expect(suggest()).toBeNull();
     rerender(list(entry, vi.fn(), undefined, linear));
-    expect(screen.getByRole("button", { name: "Suggest from Linear" })).toBeInTheDocument();
+    expect(suggest()).toBeInTheDocument();
+    rerender(list(entry, vi.fn(), undefined, [{ ...acme, integrations: [on("github")] }]));
+    expect(suggest()).toBeInTheDocument();
+    rerender(
+      list(entry, vi.fn(), undefined, [
+        { ...acme, integrations: [on("linear", false), on("github", false)] },
+      ]),
+    );
+    expect(suggest()).toBeNull();
   });
 
   it("opens the notes with the suggestion appended, saved on blur", async () => {
     render(list(entry, vi.fn(), undefined, linear));
-    fireEvent.click(screen.getByRole("button", { name: "Suggest from Linear" }));
+    fireEvent.click(screen.getByRole("button", { name: "Suggest" }));
     const box = await screen.findByRole("textbox");
     expect(box).toHaveValue("original\nLABS-1 T — commented");
     expect(api.suggestNotes).toHaveBeenCalledWith(1, "2026-10-10");
@@ -375,7 +386,7 @@ describe("DayList Linear suggestions", () => {
     render(list(entry, vi.fn(), undefined, linear));
     fireEvent.click(screen.getByTitle("Edit notes"));
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "typed" } });
-    fireEvent.click(screen.getByRole("button", { name: "Suggest from Linear" }));
+    fireEvent.click(screen.getByRole("button", { name: "Suggest" }));
     await waitFor(() =>
       expect(screen.getByRole("textbox")).toHaveValue("typed\nLABS-1 T — commented"),
     );
@@ -386,7 +397,7 @@ describe("DayList Linear suggestions", () => {
     try {
       render(list(entry, vi.fn(), undefined, linear));
       fireEvent.click(screen.getByTitle("Edit notes"));
-      fireEvent.click(screen.getByRole("button", { name: "Suggest from Linear" }));
+      fireEvent.click(screen.getByRole("button", { name: "Suggest" }));
       await waitFor(() =>
         expect(screen.getByRole("textbox")).toHaveValue("original\nLABS-1 T — commented"),
       );
@@ -395,16 +406,14 @@ describe("DayList Linear suggestions", () => {
       restore();
     }
   });
-  it("keeps what was typed while Linear was answering", async () => {
-    let resolve: (v: Suggestion[]) => void = () => {};
+  it("keeps what was typed while Suggest was answering", async () => {
+    let resolve: (v: Suggested) => void = () => {};
     vi.mocked(api.suggestNotes).mockReturnValueOnce(new Promise((r) => (resolve = r)));
     render(list(entry, vi.fn(), undefined, linear));
-    fireEvent.click(screen.getByRole("button", { name: "Suggest from Linear" }));
+    fireEvent.click(screen.getByRole("button", { name: "Suggest" }));
     fireEvent.click(screen.getByTitle("Edit notes"));
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "typed meanwhile" } });
-    await act(async () =>
-      resolve([{ source: "linear", lines: ["LABS-1 T — commented"], notice: null }]),
-    );
+    await act(async () => resolve({ lines: ["LABS-1 T — commented"], notices: [] }));
     expect(screen.getByRole("textbox")).toHaveValue("typed meanwhile\nLABS-1 T — commented");
   });
 });

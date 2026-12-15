@@ -1,7 +1,10 @@
 //! Tauri shell: wires `timekeeper-core` to a tray icon and the web UI.
 //! Everything about the data lives in the core crate; this file only adapts it.
 
+mod evidence;
+mod github;
 mod idle;
+mod integrations;
 mod keychain;
 mod linear;
 mod login;
@@ -10,7 +13,6 @@ mod overrides;
 mod suggest;
 
 use chrono::{DateTime, Duration, Local, NaiveDate, TimeZone, Utc};
-use keychain::SecretStore;
 use overrides::Overrides;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -25,8 +27,8 @@ use timekeeper_core::idle::{
     idle_action, idle_threshold, last_input_across_suspend, IdleAction, IDLE_MINUTES_SETTING,
 };
 use timekeeper_core::{
-    Entry, ImportReport, ManualTime, Project, Recovered, RoundingMode, Status, Store, Totals,
-    V1Data, WeekStart, PALETTE, ROUNDING_STEPS,
+    Entry, ImportReport, Integration, IntegrationConfig, IntegrationKind, ManualTime, Project,
+    Recovered, RoundingMode, Status, Store, Totals, V1Data, WeekStart, PALETTE, ROUNDING_STEPS,
 };
 
 /// Settings the UI is allowed to write.
@@ -65,10 +67,12 @@ struct AppState {
     v1_db: PathBuf,
     /// The login entry; `None` in debug builds and where start at login isn't supported.
     login: Option<login::LoginItem>,
-    /// Where the Linear API key lives; never SQLite.
-    secrets: keychain::Keychain,
+    /// Where integration credentials live, one entry per project and kind; never SQLite.
+    vault: keychain::Keychains,
     /// `Err` if the HTTP client couldn't be built; only Linear's Save and Test fail then.
     linear: Result<linear::Client, String>,
+    /// `Err` if the HTTP client couldn't be built; only GitHub's Save and Test fail then.
+    github: Result<github::Client, String>,
     /// The unanswered idle prompt, once the user is back; the idle start itself is in the store.
     idle_prompt: Mutex<Option<PendingIdle>>,
 }
@@ -367,27 +371,43 @@ fn set_project_archived(
         .map_err(err)
 }
 
-#[tauri::command]
-fn set_project_linear_enabled(
+/// Starts the integration with no credential, whatever an earlier database left in the keychain.
+#[tauri::command(async)]
+fn add_integration(
     state: State<AppState>,
     project_id: i64,
+    kind: IntegrationKind,
+) -> Result<Integration, String> {
+    integrations::add_with_fresh_credential(&state.vault, project_id, kind, || {
+        state
+            .lock_store()
+            .add_integration(project_id, kind)
+            .map_err(err)
+    })
+}
+
+#[tauri::command]
+fn set_integration_enabled(
+    state: State<AppState>,
+    project_id: i64,
+    kind: IntegrationKind,
     enabled: bool,
 ) -> Result<(), String> {
     state
         .lock_store()
-        .set_project_linear_enabled(project_id, enabled)
+        .set_integration_enabled(project_id, kind, enabled)
         .map_err(err)
 }
 
 #[tauri::command]
-fn set_project_linear_team(
+fn set_integration_config(
     state: State<AppState>,
     project_id: i64,
-    team_key: Option<String>,
-) -> Result<(), String> {
+    config: IntegrationConfig,
+) -> Result<IntegrationConfig, String> {
     state
         .lock_store()
-        .set_project_linear_team(project_id, team_key.as_deref())
+        .set_integration_config(project_id, config)
         .map_err(err)
 }
 
@@ -404,24 +424,69 @@ fn set_project_rounding(
         .map_err(err)
 }
 
-/// The saved key's last four characters, or `None`; never the key itself.
+/// The saved credential's last four characters, or `None`; never the secret itself.
 // Off the main thread: on Linux a locked keyring prompts, and the window must stay live.
 #[tauri::command(async)]
-fn linear_key_status(state: State<AppState>) -> Result<Option<linear::KeyStatus>, String> {
-    linear::key_status(&state.secrets)
+fn integration_credential_status(
+    state: State<AppState>,
+    project_id: i64,
+    kind: IntegrationKind,
+) -> Result<Option<integrations::KeyStatus>, String> {
+    integrations::credential_status(&state.vault, project_id, kind)
 }
 
 #[tauri::command]
-async fn save_linear_key(
+async fn save_integration_credential(
     state: State<'_, AppState>,
-    key: String,
-) -> Result<linear::Connected, String> {
-    linear::save_key(&state.secrets, &state.linear, &key).await
+    project_id: i64,
+    kind: IntegrationKind,
+    secret: String,
+) -> Result<integrations::Connected, String> {
+    let project = project_by_id(&state, project_id)?;
+    integrations::save_credential(
+        &state.vault,
+        &project,
+        kind,
+        &secret,
+        &state.linear,
+        &state.github,
+    )
+    .await
 }
 
 #[tauri::command]
-async fn test_linear_connection(state: State<'_, AppState>) -> Result<String, String> {
-    linear::test_connection(&state.secrets, &state.linear).await
+async fn test_integration(
+    state: State<'_, AppState>,
+    project_id: i64,
+    kind: IntegrationKind,
+) -> Result<integrations::Connected, String> {
+    let project = project_by_id(&state, project_id)?;
+    integrations::test_credential(&state.vault, &project, kind, &state.linear, &state.github).await
+}
+
+/// Deletes the credential, then the row; a failed delete keeps the row so nothing is orphaned.
+// Off the main thread, like `integration_credential_status`.
+#[tauri::command(async)]
+fn remove_integration(
+    state: State<AppState>,
+    project_id: i64,
+    kind: IntegrationKind,
+) -> Result<(), String> {
+    integrations::remove_credential(&state.vault, project_id, kind)?;
+    state
+        .lock_store()
+        .remove_integration(project_id, kind)
+        .map_err(err)
+}
+
+fn project_by_id(state: &AppState, project_id: i64) -> Result<Project, String> {
+    state
+        .lock_store()
+        .projects()
+        .map_err(err)?
+        .into_iter()
+        .find(|p| p.id == project_id)
+        .ok_or_else(|| format!("no project with id {project_id}"))
 }
 
 /// Lines for the notes of `project_id`'s entry on local `day`, from each source it has turned on.
@@ -430,23 +495,19 @@ async fn suggest_notes(
     state: State<'_, AppState>,
     project_id: i64,
     day: String,
-) -> Result<Vec<suggest::Suggestion>, String> {
+) -> Result<suggest::Suggested, String> {
     let day = NaiveDate::parse_from_str(&day, "%Y-%m-%d").map_err(err)?;
-    let project = state
-        .lock_store()
-        .projects()
-        .map_err(err)?
-        .into_iter()
-        .find(|p| p.id == project_id)
-        .ok_or_else(|| format!("no project with id {project_id}"))?;
+    let project = project_by_id(&state, project_id)?;
     let (start, end) = local_day_range(day);
-    suggest::suggest(&project, start, end, &state.secrets, &state.linear).await
-}
-
-// Off the main thread, like `linear_key_status`.
-#[tauri::command(async)]
-fn remove_linear_key(state: State<AppState>) -> Result<(), String> {
-    state.secrets.delete()
+    Ok(suggest::suggest(
+        &project,
+        start,
+        end,
+        &state.vault,
+        &state.linear,
+        &state.github,
+    )
+    .await)
 }
 
 #[tauri::command]
@@ -1025,6 +1086,21 @@ fn sync_login_item(state: &AppState) -> Result<(), String> {
     Ok(())
 }
 
+/// Gives each Linear project the old app-wide key, then drops it; see `integrations`.
+fn move_legacy_linear_key(state: &AppState) -> Result<(), String> {
+    let projects = state.lock_store().projects().map_err(err)?;
+    let linear_projects: Vec<i64> = projects
+        .iter()
+        .filter(|p| {
+            p.integrations
+                .iter()
+                .any(|i| i.config.kind() == IntegrationKind::Linear)
+        })
+        .map(|p| p.id)
+        .collect();
+    integrations::move_legacy_linear_key(&state.vault, &linear_projects).map(drop)
+}
+
 /// Release builds only, so dev and smoke-test runs never point the entry at a debug exe.
 fn login_item(app: &tauri::App) -> Option<login::LoginItem> {
     if cfg!(debug_assertions) {
@@ -1094,15 +1170,22 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         backups_dir: backups,
         v1_db,
         login: login_item(app),
-        secrets: keychain::Keychain::new(&app.config().identifier, keychain::linear_key_user()),
+        vault: keychain::Keychains::new(&app.config().identifier),
         linear: linear::Client::new().map_err(|e| {
             eprintln!("building the Linear client failed: {e}");
+            e.to_string()
+        }),
+        github: github::Client::new().map_err(|e| {
+            eprintln!("building the GitHub client failed: {e}");
             e.to_string()
         }),
         idle_prompt: Mutex::new(None),
     };
     if let Err(e) = sync_login_item(&state) {
         eprintln!("syncing the login entry failed: {e}");
+    }
+    if let Err(e) = move_legacy_linear_key(&state) {
+        eprintln!("moving the Linear key failed: {e}");
     }
     app.manage(state);
     let tray = build_tray(&handle)?;
@@ -1214,13 +1297,14 @@ pub fn run() {
             backup_now,
             start_at_login,
             set_start_at_login,
-            set_project_linear_enabled,
-            set_project_linear_team,
+            add_integration,
+            set_integration_enabled,
+            set_integration_config,
             set_project_rounding,
-            linear_key_status,
-            save_linear_key,
-            test_linear_connection,
-            remove_linear_key,
+            integration_credential_status,
+            save_integration_credential,
+            test_integration,
+            remove_integration,
             suggest_notes
         ])
         .run(context)

@@ -1,18 +1,17 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { ComponentProps } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { api, Entry, Project, Status, Suggestion } from "../api";
+import { api, Entry, Integration, Project, Status, Suggested } from "../api";
 import { TimerPanel } from "./TimerPanel";
 
-vi.mock("../api", () => ({
+vi.mock("../api", async (importActual) => ({
+  suggestsNotes: (await importActual<typeof import("../api")>()).suggestsNotes,
   api: {
     setNotes: vi.fn(() => Promise.resolve()),
     start: vi.fn(() => Promise.resolve()),
     stop: vi.fn(),
     createProject: vi.fn(),
-    suggestNotes: vi.fn(() =>
-      Promise.resolve([{ source: "linear", lines: ["LABS-1 T — commented"], notice: null }]),
-    ),
+    suggestNotes: vi.fn(() => Promise.resolve({ lines: ["LABS-1 T — commented"], notices: [] })),
   },
 }));
 
@@ -21,8 +20,7 @@ const acme: Project = {
   name: "Acme",
   color: null,
   archived: false,
-  linearEnabled: false,
-  linearTeamKey: null,
+  integrations: [],
   roundingMinutes: null,
   roundingMode: "nearest",
 };
@@ -31,8 +29,7 @@ const beta: Project = {
   name: "Beta",
   color: null,
   archived: false,
-  linearEnabled: false,
-  linearTeamKey: null,
+  integrations: [],
   roundingMinutes: null,
   roundingMode: "nearest",
 };
@@ -123,8 +120,7 @@ describe("TimerPanel", () => {
       name: "Gamma",
       color: null,
       archived: false,
-      linearEnabled: false,
-      linearTeamKey: null,
+      integrations: [],
       roundingMinutes: null,
       roundingMode: "nearest",
     };
@@ -162,8 +158,7 @@ describe("TimerPanel", () => {
       name: "Gamma",
       color: null,
       archived: false,
-      linearEnabled: false,
-      linearTeamKey: null,
+      integrations: [],
       roundingMinutes: null,
       roundingMode: "nearest",
     };
@@ -361,19 +356,35 @@ describe("TimerPanel", () => {
   });
 });
 
-describe("TimerPanel Linear suggestions", () => {
+describe("TimerPanel Suggest", () => {
   beforeEach(() => {
     vi.mocked(api.setNotes).mockClear();
     vi.mocked(api.suggestNotes).mockClear();
   });
 
-  const linearAcme = { ...acme, linearEnabled: true };
+  const on = (kind: "linear" | "github", enabled = true): Integration => ({
+    enabled,
+    config: kind === "linear" ? { kind, teamKey: null } : { kind, owner: "acme-co", repos: [] },
+  });
+  const linearAcme = { ...acme, integrations: [on("linear")] };
 
-  it("is only offered for projects with Linear turned on", () => {
+  it("is offered when any integration is enabled, and only then", () => {
     const { rerender } = render(<TimerPanel {...defaults} />);
-    expect(screen.queryByRole("button", { name: "Suggest from Linear" })).toBeNull();
+    const suggest = () => screen.queryByRole("button", { name: "Suggest" });
+    expect(suggest()).toBeNull();
     rerender(<TimerPanel {...defaults} projects={[linearAcme, beta]} />);
-    expect(screen.getByRole("button", { name: "Suggest from Linear" })).toBeInTheDocument();
+    expect(suggest()).toBeInTheDocument();
+    rerender(
+      <TimerPanel {...defaults} projects={[{ ...acme, integrations: [on("github")] }, beta]} />,
+    );
+    expect(suggest()).toBeInTheDocument();
+    rerender(
+      <TimerPanel
+        {...defaults}
+        projects={[{ ...acme, integrations: [on("linear", false), on("github", false)] }, beta]}
+      />,
+    );
+    expect(suggest()).toBeNull();
   });
 
   it("appends to the running entry's notes for its own day, and saves", async () => {
@@ -385,7 +396,7 @@ describe("TimerPanel Linear suggestions", () => {
         entries={[lateEntry]}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Suggest from Linear" }));
+    fireEvent.click(screen.getByRole("button", { name: "Suggest" }));
     await waitFor(() =>
       expect(screen.getByRole("textbox")).toHaveValue("late fix\nLABS-1 T — commented"),
     );
@@ -398,7 +409,7 @@ describe("TimerPanel Linear suggestions", () => {
   it("adds to a draft for today before the timer starts", async () => {
     render(<TimerPanel {...defaults} projects={[linearAcme, beta]} />);
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "planning" } });
-    fireEvent.click(screen.getByRole("button", { name: "Suggest from Linear" }));
+    fireEvent.click(screen.getByRole("button", { name: "Suggest" }));
     await waitFor(() =>
       expect(screen.getByRole("textbox")).toHaveValue("planning\nLABS-1 T — commented"),
     );
@@ -409,21 +420,19 @@ describe("TimerPanel Linear suggestions", () => {
     );
   });
   it("drops a suggestion that arrives after switching to another entry", async () => {
-    let resolve: (v: Suggestion[]) => void = () => {};
+    let resolve: (v: Suggested) => void = () => {};
     vi.mocked(api.suggestNotes).mockReturnValueOnce(new Promise((r) => (resolve = r)));
     const acmeToday = { ...betaToday, id: 9, projectId: 1, notes: "acme notes" };
     render(
       <TimerPanel
         {...defaults}
-        projects={[linearAcme, { ...beta, linearEnabled: true }]}
+        projects={[linearAcme, { ...beta, integrations: [on("github")] }]}
         entries={[acmeToday, betaToday]}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Suggest from Linear" }));
+    fireEvent.click(screen.getByRole("button", { name: "Suggest" }));
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "2" } });
-    await act(async () =>
-      resolve([{ source: "linear", lines: ["LABS-1 T — commented"], notice: null }]),
-    );
+    await act(async () => resolve({ lines: ["LABS-1 T — commented"], notices: [] }));
     expect(screen.getByRole("textbox")).toHaveValue("beta notes");
   });
 });

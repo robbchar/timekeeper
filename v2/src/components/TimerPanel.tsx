@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { api, Entry, Project, Status } from "../api";
+import { api, Entry, Project, Status, suggestsNotes } from "../api";
 import { formatClock } from "../format";
 import { appendLines, SuggestButton } from "./SuggestButton";
 
@@ -217,7 +217,7 @@ export function TimerPanel({
           void flushSave().then((saved) => (saved ? onChanged() : undefined), onError);
         }}
       />
-      {selectedProject?.linearEnabled && (
+      {selectedProject && suggestsNotes(selectedProject) && (
         <div className="timer__suggest">
           <SuggestButton
             // A new target drops a reply that was meant for the old one.

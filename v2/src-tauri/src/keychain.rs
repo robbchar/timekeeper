@@ -1,4 +1,6 @@
-//! The Linear API key, kept in the OS credential store and never in SQLite or settings.
+//! Integration credentials, kept in the OS credential store and never in SQLite or settings.
+
+use timekeeper_core::IntegrationKind;
 
 /// One secret in the OS credential store.
 pub trait SecretStore {
@@ -12,12 +14,45 @@ pub trait SecretStore {
     }
 }
 
-/// Debug builds use their own entry, so `tauri dev` never touches the installed app's key.
-pub fn linear_key_user() -> &'static str {
+/// The one app-wide Linear entry from before keys were per project; only the startup move reads it.
+/// Debug builds use their own entries, so `tauri dev` never touches the installed app's keys.
+pub fn legacy_linear_user() -> &'static str {
     if cfg!(debug_assertions) {
         "linear-api-key-dev"
     } else {
         "linear-api-key"
+    }
+}
+
+/// The entry holding one project's credential for one integration kind.
+pub fn integration_user(project_id: i64, kind: IntegrationKind) -> String {
+    let dev = if cfg!(debug_assertions) { "-dev" } else { "" };
+    format!("integration-{project_id}-{}{dev}", kind.as_str())
+}
+
+/// Opens the secret behind a user name; lets tests swap the OS store for a fake.
+pub trait Vault {
+    type Entry: SecretStore + Send + Sync;
+    fn entry(&self, user: &str) -> Self::Entry;
+}
+
+/// The OS credential store, under the app's service name.
+pub struct Keychains {
+    service: String,
+}
+
+impl Keychains {
+    pub fn new(service: &str) -> Self {
+        Self {
+            service: service.into(),
+        }
+    }
+}
+
+impl Vault for Keychains {
+    type Entry = Keychain;
+    fn entry(&self, user: &str) -> Keychain {
+        Keychain::new(&self.service, user)
     }
 }
 
@@ -178,7 +213,7 @@ mod linux {
 
 #[cfg(not(any(windows, target_os = "linux")))]
 mod other {
-    const UNSUPPORTED: &str = "Saving a Linear key is only supported on Windows and Linux.";
+    const UNSUPPORTED: &str = "Saving credentials is only supported on Windows and Linux.";
 
     /// No credential store on this platform; nothing is ever saved.
     pub struct Keychain;
@@ -205,10 +240,90 @@ mod other {
     }
 }
 
+/// An in-memory vault for tests; never touches the OS store.
+#[cfg(test)]
+pub mod fakes {
+    use super::{SecretStore, Vault};
+    use std::collections::{HashMap, HashSet};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Shared {
+        secrets: HashMap<String, String>,
+        failing_sets: HashSet<String>,
+    }
+
+    #[derive(Default, Clone)]
+    pub struct FakeVault(Arc<Mutex<Shared>>);
+
+    impl FakeVault {
+        pub fn put(&self, user: &str, secret: &str) {
+            self.0
+                .lock()
+                .unwrap()
+                .secrets
+                .insert(user.into(), secret.into());
+        }
+        pub fn read(&self, user: &str) -> Option<String> {
+            self.0.lock().unwrap().secrets.get(user).cloned()
+        }
+        /// Makes `set` on this user's entry fail.
+        pub fn fail_set_for(&self, user: &str) {
+            self.0.lock().unwrap().failing_sets.insert(user.into());
+        }
+    }
+
+    pub struct FakeEntry {
+        vault: FakeVault,
+        user: String,
+    }
+
+    impl Vault for FakeVault {
+        type Entry = FakeEntry;
+        fn entry(&self, user: &str) -> FakeEntry {
+            FakeEntry {
+                vault: self.clone(),
+                user: user.into(),
+            }
+        }
+    }
+
+    impl SecretStore for FakeEntry {
+        fn get(&self) -> Result<Option<String>, String> {
+            Ok(self.vault.read(&self.user))
+        }
+        fn set(&self, secret: &str) -> Result<(), String> {
+            if self
+                .vault
+                .0
+                .lock()
+                .unwrap()
+                .failing_sets
+                .contains(&self.user)
+            {
+                return Err("keychain refused".into());
+            }
+            self.vault.put(&self.user, secret);
+            Ok(())
+        }
+        fn delete(&self) -> Result<(), String> {
+            self.vault.0.lock().unwrap().secrets.remove(&self.user);
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    #[cfg(any(windows, target_os = "linux"))]
     use super::*;
+
+    #[test]
+    fn integration_user_names_kind_and_project() {
+        let user = integration_user(7, IntegrationKind::Github);
+        let suffix = if cfg!(debug_assertions) { "-dev" } else { "" };
+        assert_eq!(user, format!("integration-7-github{suffix}"));
+        assert!(integration_user(7, IntegrationKind::Linear).starts_with("integration-7-linear"));
+    }
 
     /// On Linux this needs a scratch Secret Service; CI runs it under `dbus-run-session`.
     #[cfg(any(windows, target_os = "linux"))]

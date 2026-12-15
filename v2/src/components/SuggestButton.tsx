@@ -1,5 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { api, INTEGRATION_LABELS, Suggested } from "../api";
+
+/** Prefixes the integration's name unless the message already says it. */
+function noticeText({ source, message }: Suggested["notices"][number]) {
+  const label = INTEGRATION_LABELS[source];
+  return message.toLowerCase().includes(label.toLowerCase()) ? message : `${label}: ${message}`;
+}
 
 /** `addition` on new lines after `notes`, which are kept as typed. */
 export function appendLines(notes: string, addition: string) {
@@ -18,7 +24,7 @@ interface Props {
   onError: (err: unknown) => void;
 }
 
-/** Asks the shell what was done that day and hands the lines over for appending to the notes. */
+/** Asks the shell what was done that day, from every enabled integration, and hands the lines over for appending to the notes. */
 export function SuggestButton({ projectId, day, onSuggested, onError }: Props) {
   const [state, setState] = useState<"idle" | "busy" | "empty">("idle");
   const [notice, setNotice] = useState<string | null>(null);
@@ -44,14 +50,13 @@ export function SuggestButton({ projectId, day, onSuggested, onError }: Props) {
     try {
       const found = await api.suggestNotes(projectId, day);
       if (!alive.current) return;
-      setNotice(found.flatMap((s) => (s.notice ? [s.notice] : [])).join(" ") || null);
-      const lines = found.flatMap((s) => s.lines);
-      if (lines.length === 0) {
+      setNotice(found.notices.map(noticeText).join(" ") || null);
+      if (found.lines.length === 0) {
         setState("empty");
         resetTimer.current = window.setTimeout(() => setState("idle"), 1500);
         return;
       }
-      latest.current.onSuggested(lines.join("\n"));
+      latest.current.onSuggested(found.lines.join("\n"));
     } catch (err) {
       latest.current.onError(err);
     }
@@ -63,17 +68,13 @@ export function SuggestButton({ projectId, day, onSuggested, onError }: Props) {
       <button
         type="button"
         className="copy suggest"
-        title={`Append what you did in Linear on ${day}`}
+        title={`Append what you did on ${day}`}
         disabled={state === "busy"}
         // Keeps focus in the notes being edited, so the suggestion lands in that draft.
         onMouseDown={(e) => e.preventDefault()}
         onClick={() => void suggest()}
       >
-        {state === "busy"
-          ? "Asking Linear…"
-          : state === "empty"
-            ? "Nothing found"
-            : "Suggest from Linear"}
+        {state === "busy" ? "Suggesting…" : state === "empty" ? "Nothing found" : "Suggest"}
       </button>
       {notice && (
         <span className="suggest__notice" role="status">

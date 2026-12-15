@@ -29,11 +29,12 @@ src/components/       React UI
   to `<app data dir>/panic.log`. This is safe because every `Store` write is a single statement or
   a single transaction. Startup is the exception: if setup fails (the store can't be opened,
   migrated or backed up first), a message box shows the error and the folders, and the app exits.
-- **`src-tauri/src/linear.rs`** is the only code that makes network calls (see [Linear](#linear)),
-  and **`src-tauri/src/keychain.rs`** keeps the Linear key in the OS credential store (Windows
-  Credential Manager, or the Secret Service on Linux).
-  **`src-tauri/src/suggest.rs`** gathers note suggestions, one group per source a project has
-  turned on (only Linear so far; merged GitHub PRs are #106).
+- **`src-tauri/src/linear.rs`** and **`src-tauri/src/github.rs`** are the only code that makes
+  network calls (see [Integrations](#integrations)), and **`src-tauri/src/keychain.rs`** keeps each
+  project's integration credentials in the OS credential store (Windows Credential Manager, or the
+  Secret Service on Linux).
+  **`src-tauri/src/suggest.rs`** gathers note suggestions from every integration a project has
+  turned on and merges them (`evidence.rs` holds the pure merge and formatting).
 - **`src/api.ts`** is the single typed boundary. It is the only file under `src/` that imports
   `@tauri-apps/*`. Components and hooks import `api` and never call `invoke` themselves.
 - Outside Tauri (`"__TAURI_INTERNALS__"` absent, e.g. `npm run dev` in a browser), `api.ts` routes
@@ -47,12 +48,13 @@ camelCase throughout.
 
 Defined in `core/src/schema.rs`.
 
-| Table       | Holds                                                                                                                                     |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `projects`  | name, color, archived flag, `legacy_project_id` (v1 id, unique), `linear_enabled`, `linear_team_key`, `rounding_minutes`, `rounding_mode` |
-| `entries`   | a project, a local day and notes; `legacy_session_id` (unique)                                                                            |
-| `intervals` | `start_at`, `end_at` (NULL = running), `source`                                                                                           |
-| `settings`  | key/value strings                                                                                                                         |
+| Table                  | Holds                                                                                                 |
+| ---------------------- | ----------------------------------------------------------------------------------------------------- |
+| `projects`             | name, color, archived flag, `legacy_project_id` (v1 id, unique), `rounding_minutes`, `rounding_mode`  |
+| `project_integrations` | `project_id`, `kind` (`linear` or `github`), `enabled`, `config` (JSON); one row per kind per project |
+| `entries`              | a project, a local day and notes; `legacy_session_id` (unique)                                        |
+| `intervals`            | `start_at`, `end_at` (NULL = running), `source`                                                       |
+| `settings`             | key/value strings                                                                                     |
 
 - **An entry is a project + a local day + notes.** It has no duration column. `(project_id, day)`
   is not unique: the v1 import makes one entry per session, and `start` and `add_manual_time` reuse
@@ -251,55 +253,125 @@ rename; a launch that finds a stale path changes only `Exec`, keeping any keys t
 path that isn't UTF-8 or holds a control character can't go in a desktop file, so the toggle is
 hidden.
 
-## Linear
+## Integrations
 
-Suggests notes from what you did in Linear. Opt-in per project, since Linear is one client's
-system. Nothing is ever written to Linear.
+Suggests notes from where your work leaves a trace. Each project has its own list of integrations,
+one of each kind: **Linear** and **GitHub**. Both are opt-in, since each is one client's system.
+Nothing is ever written to either.
 
-- **The key** is one Linear personal API key in Windows Credential Manager, or the Secret Service
-  (GNOME Keyring, KWallet) on Linux: service
-  `dev.cathedraltree.timekeeper`, user `linear-api-key` (debug builds use service
-  `dev.cathedraltree.timekeeper.dev` and user `linear-api-key-dev`, so `tauri dev` never touches
-  the installed app's key). It is never in SQLite, settings or backups.
-  The UI only ever gets its last four characters; on other platforms nothing can be saved.
+- **Storage.** A `project_integrations` row per (project, kind) holds `enabled` and `config`, JSON
+  validated in `core` per kind: Linear `{ teamKey }` (uppercase letters and digits, null = any
+  team); GitHub `{ owner, repos }` (`owner` is the client org or user account; `repos` are names
+  under it, empty = every repo the token can see). Turning an integration off keeps its config and
+  credential; **Remove** deletes both. Adding a new kind needs no schema change, but still append a
+  migration (a no-op is fine) in the same release: it bumps the schema version, so an older build
+  refuses the database with `SchemaTooNew` instead of failing to read a kind it doesn't know.
+- **Credentials** are one token per (project, kind) in Windows Credential Manager, or the Secret
+  Service (GNOME Keyring, KWallet) on Linux: service `dev.cathedraltree.timekeeper`, user
+  `integration-<projectId>-<kind>` (debug builds use service `dev.cathedraltree.timekeeper.dev` and
+  a `-dev` user suffix, so `tauri dev` never touches the installed app's entries). They are never in SQLite, settings or backups, and never
+  reach the webview: the UI gets only the last four characters, the account name, the expiry and a
+  warning. Entries outlive the database, so `add_integration` first deletes any entry left for that
+  (project, kind) (a failed delete aborts the add): a new integration never inherits a secret from
+  an earlier database that reused the project id. On other platforms nothing can be saved. After a database hand-off to another OS
+  ([#127](https://github.com/robbchar/timekeeper/issues/127)), tokens are entered again there.
+- **Legacy Linear key.** Before integrations there was one app-wide Linear key (user
+  `linear-api-key`). At startup, after migration 5, `move_legacy_linear_key` copies it to every
+  project that has a Linear row, and deletes the old entry only after every copy succeeded. With
+  no project using Linear it does nothing, and a project that already has a credential keeps it.
+  Failures are logged and the move is retried on the next launch.
 - **Linux connects per call.** `keychain.rs` uses `keyring-core` with the zbus Secret Service store
   directly rather than `keyring::v1`, which connects once per process and keeps a failure, so a
   keyring that starts after the app (a login launch) still works. With no Secret Service, Save
-  fails before the key is sent to Linear, with a message naming GNOME Keyring and KWallet; other
+  fails before the token is sent anywhere, with a message naming GNOME Keyring and KWallet; other
   connection failures show their real cause. There is no plain-file fallback. Calls run under
   `block_in_place`, since an unlock prompt can block for as long as the user takes.
-- **Save checks first.** `save_linear_key` asks Linear for `{ viewer { name } }` and stores the key
-  only if Linear accepts it. `test_linear_connection` repeats the check with the stored key.
-- **One endpoint.** `linear.rs` POSTs to `https://api.linear.app/graphql` with
-  `Authorization: <key>` (no `Bearer`) and a 15 s timeout. Nothing else in the app uses the network.
-- **Suggest from Linear** (`suggest_notes`, on demand only) takes a project and a local day and asks
-  for issues you commented on or created that day, plus issues assigned to you or that you're
-  subscribed to updated since the day began (filtered by team key, if set). `Issue.history` can't be
-  filtered server-side, so `parse_activity` keeps only issues that took time inside the day: states
-  _you_ moved it to, commenting, or a GitHub PR attached to it that was updated that day. A PR update
-  only counts on an issue assigned to you, since anyone could have made it. Creating an issue or
-  being assigned one is not work, so those alone drop it. `notes_lines` groups the remaining keys
-  under the issue's first label, or its project when unlabelled, one line per group, e.g.
-  `product access isolation (LABS-778, LABS-864)`, with any issues that have neither on a last line
-  of bare keys. The UI appends those lines to the notes. It fetches 10 issues per page (each with
-  100 history entries, which keeps the query under Linear's 10,000-point complexity limit), at most 20 pages; past that the suggestion
-  carries a `notice` the UI shows beside the button, never in the notes. A failure after the first
-  page (e.g. rate limited) keeps the pages already fetched, with the same notice; only a
-  first-page failure is an error. The further back the day,
-  the more issues have been updated since, so old days hit that cap sooner. A state change you make
-  on an issue you neither own nor follow isn't found.
+- **Save checks first.** `save_integration_credential` verifies the token and stores it only if the
+  service accepts it; `test_integration` repeats the check with the stored one.
+  - Linear asks for `{ viewer { name } }`.
+  - GitHub confirms the token's user, that it can see `owner`, that each listed repo is visible,
+    and that it can read pull requests and one PR's first commit (probing each listed repo, or the
+    owner's first private repo when none are listed). Failures name the likely causes: the org
+    still has to approve the token, it blocks fine-grained tokens, or the owner is misspelled. A
+    token without Pull requests access gets "This token can't read pull requests. Give it Pull
+    requests: Read-only access." Without Contents, GitHub refuses a PR's commit nodes, and the token
+    gets "This token can't read commits. Give it Contents: Read-only access." A probed repo with
+    no PRs can't show that, so Suggest reports it instead. Any other refused field is reported
+    with its path, e.g. `(at search.nodes.0.repository)`.
+    With no repos listed and no private repo visible, Save still succeeds (a client with only
+    public repos works) but shows a warning, since a token awaiting approval reads only public
+    resources. Save and Test show the token's expiry from GitHub's reply; it isn't stored.
+- **Two endpoints.** `linear.rs` POSTs to `https://api.linear.app/graphql` with
+  `Authorization: <key>` (no `Bearer`); `github.rs` POSTs to `https://api.github.com/graphql` with a
+  bearer token (github.com only, fine-grained token, Pull requests and Contents: Read-only). Both
+  time out after 15 s. Nothing else in the app uses the network. Both only query; nothing is
+  written, and GitHub's Contents permission is used only for commit authors and dates, never for
+  file contents.
+- **Suggest** (`suggest_notes`, on demand only) takes a project and a local day, runs every enabled
+  integration at the same time, merges what they found and returns `{ lines, notices }`. The UI
+  appends the lines to the notes and never replaces them.
+- **Linear** asks for issues you commented on or created that day, plus issues assigned to you or
+  that you're subscribed to updated since the day began (filtered by team key, if set).
+  `Issue.history` can't be filtered server-side, so `parse_activity` keeps only issues that took
+  time inside the day: states _you_ moved it to, commenting, or a GitHub PR attached to it that was
+  updated that day. A PR update only counts on an issue assigned to you, since anyone could have
+  made it. Creating an issue or being assigned one is not work. It fetches 10 issues per page (each
+  with 100 history entries, which keeps the query under Linear's 10,000-point complexity limit), at
+  most 20 pages; past that the result carries a notice. A failure after the first page (e.g. rate
+  limited) keeps the pages already fetched, with the same notice; only a first-page failure is an
+  error. The further back the day, the more issues have been updated since, so old days hit that
+  cap sooner. A state change you make on an issue you neither own nor follow isn't found.
+- **GitHub** searches the project's `owner` (and `repos`, when listed) for pull requests updated
+  since the day began (no upper bound: a PR opened later can hold a commit from the day), drops any
+  PR outside that owner or the listed repos, then keeps those where your own events fall inside the day's `[start, end)`. Each PR is
+  _worked_ or _reviewed_, never both:
+  - **Worked:** a commit you authored in the window (on anyone's PR), or a PR you authored that
+    merged or got a comment or review reply from you in the window.
+  - **Reviewed:** a PR you didn't author and didn't commit to in the window, where you submitted a
+    review or left a comment (conversation or review) in the window.
+  - Being asked to review, or opening a PR with nothing else that day, isn't work.
+  - **Known limit:** commits you push to a colleague's PR are found only when the PR also involves
+    you (author, reviewer, commenter, assignee, mentioned), because GitHub search has no committer
+    qualifier.
+  - It reads at most 5 pages of results; past that the result carries a notice.
+- **Merging** (`evidence.rs`, pure). The Linear lines are unchanged: one per first label (or
+  project, when unlabelled), e.g. `product access isolation (LABS-778, LABS-864)`, then a bare line
+  for issues with neither. A GitHub PR is dropped when Linear reported a ticket for it: the PR's URL
+  is linked to that ticket, or the ticket key is a whole token in the PR's branch or title (so
+  `gre-406-tasking` matches `GRE-406`). This holds for reviewed PRs too; only reviews with no Linear
+  work get their own line. Then:
+  - each unmatched worked PR gets its own line named by its title, e.g. `Fix login redirect (PR 685)`,
+    after the label groups (a PR with no title falls back to the bare line);
+  - unmatched reviewed PRs go on one `review (…)` line after those;
+  - the bare line `(…)` comes last: tickets with no label or project, plus any untitled PRs,
+    e.g. `(GRE-415)`;
+  - **Ticket lookup.** Linear only reports tickets you touched there, so before merging, Suggest
+    reads the ticket keys (`GRE-302`, whole tokens, any case) that unmatched _worked_ PRs name in
+    their branch or title, keeps those in the project's team (if set) and fetches them from Linear
+    in one request (`issues` filtered by `id in [keys]`, which takes identifiers, passed as
+    variables; unknown keys just don't come back). Only tickets whose key was asked for are kept.
+    Found tickets join the list, so the PR folds into them. A reviewed PR never brings a ticket in. The lookup
+    runs only when Linear is enabled and its fetch succeeded; if it fails, a Linear notice is shown
+    and the PR keeps its title line;
+  - PRs read generically (`PR 302`, `PRs 302, 310`) while a line holds one repo, and as
+    `web#302, api#88` once it holds more than one; they sort by repo, then number.
+- **Notices.** A source that fails (no credential, token refused or expired, rate limited, offline,
+  can't see the org or repos) or is truncated becomes a notice naming it, shown beside the button
+  and never added to the notes. The other source's lines are still used; if Linear fails, GitHub
+  PRs fall back to the unmatched rules above (no lookup).
 - **Late replies** go to the notes editor as it is when they arrive (`SuggestButton` calls the
   latest callback). The timer panel keys the button to its target entry, so a reply for an entry
   you've switched away from is dropped.
-- **Errors** map to plain messages: HTTP 401 or `AUTHENTICATION_ERROR` → the key was refused;
-  HTTP 429 or `RATELIMITED` → rate limited; no reply at all (DNS, refused, TLS, timeout) → offline,
-  with the underlying reason; any other GraphQL error → Linear's own message.
-- **Nothing leaves the machine that can't be kept:** where no credential store exists, Save fails
-  before Linear is asked.
-- **Per project:** `linear_enabled` (0/1) and `linear_team_key` (uppercase letters and digits, NULL
-  = any team), each saved by its own command so a toggle never races a team-key edit. A project
-  uses Linear only if it's switched on and a key is saved. Removing the key keeps each project's
-  settings.
+- **Errors** map to plain messages: HTTP 401 or `AUTHENTICATION_ERROR` → the token was refused; HTTP
+  429 or `RATELIMITED` → rate limited; no reply at all (DNS, refused, TLS, timeout) → offline, with
+  the underlying reason; any other GraphQL error → the service's own message.
+- **Commands.** `add_integration`, `set_integration_enabled`, `set_integration_config`,
+  `integration_credential_status`, `save_integration_credential`, `test_integration`,
+  `remove_integration` work for any kind; config and enabled are saved by separate commands so a
+  toggle never races a field edit.
+- **Settings UI.** Settings → Integrations lists each active project with its integrations and an
+  **Add integration** dropdown offering only the kinds it lacks. The Suggest button (labelled
+  **Suggest**) shows when a project has at least one enabled integration.
 
 ## Shell behavior
 

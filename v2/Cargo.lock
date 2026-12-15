@@ -4355,9 +4355,10 @@ dependencies = [
 
 [[package]]
 name = "timekeeper"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "chrono",
+ "futures-util",
  "keyring",
  "keyring-core",
  "reqwest",
@@ -4379,11 +4380,12 @@ dependencies = [
 
 [[package]]
 name = "timekeeper-core"
-version = "0.6.2"
+version = "0.7.0"
 dependencies = [
  "chrono",
  "rusqlite",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

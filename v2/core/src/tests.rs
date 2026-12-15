@@ -703,90 +703,169 @@ fn migration_3_leaves_existing_projects_without_linear() {
 
     let s = Store::init(conn).unwrap();
     let p = &s.projects().unwrap()[0];
-    assert!(!p.linear_enabled);
-    assert_eq!(p.linear_team_key, None);
+    assert!(p.integrations.is_empty());
 }
 
 #[test]
 fn new_projects_start_without_linear() {
     let (s, id) = store_with_project();
-    let created = project(&s, id);
-    assert!(!created.linear_enabled);
-    assert_eq!(created.linear_team_key, None);
+    assert!(project(&s, id).integrations.is_empty());
 }
 
-#[test]
-fn set_project_linear_team_normalizes_the_team_key() {
-    let (s, id) = store_with_project();
-    s.set_project_linear_team(id, Some("  labs ")).unwrap();
-    assert_eq!(project(&s, id).linear_team_key.as_deref(), Some("LABS"));
-
-    s.set_project_linear_team(id, Some("   ")).unwrap();
-    assert_eq!(
-        project(&s, id).linear_team_key,
-        None,
-        "blank means no filter"
-    );
-    s.set_project_linear_team(id, Some("LABS")).unwrap();
-    s.set_project_linear_team(id, None).unwrap();
-    assert_eq!(project(&s, id).linear_team_key, None);
-}
-
-#[test]
-fn set_project_linear_enabled_keeps_the_team_key() {
-    let (s, id) = store_with_project();
-    s.set_project_linear_team(id, Some("LABS")).unwrap();
-    s.set_project_linear_enabled(id, true).unwrap();
-    assert!(project(&s, id).linear_enabled);
-    s.set_project_linear_enabled(id, false).unwrap();
-    let p = project(&s, id);
-    assert!(!p.linear_enabled);
-    assert_eq!(p.linear_team_key.as_deref(), Some("LABS"));
-}
-
-#[test]
-fn set_project_linear_team_leaves_enabled_alone() {
-    let (s, id) = store_with_project();
-    s.set_project_linear_enabled(id, true).unwrap();
-    s.set_project_linear_team(id, Some("LABS")).unwrap();
-    assert!(project(&s, id).linear_enabled);
-}
-
-#[test]
-fn set_project_linear_team_refuses_a_team_key_that_isnt_letters_and_digits() {
-    let (s, id) = store_with_project();
-    for bad in ["LA-BS", "labs!", "LA BS"] {
-        assert!(
-            matches!(
-                s.set_project_linear_team(id, Some(bad)),
-                Err(Error::Invalid(_))
-            ),
-            "{bad:?} should be refused"
-        );
+/// A database at version 4 with projects A (on, LABS), B (on, any team), C (off, OPS), D (untouched).
+fn store_at_v4_with_linear_projects() -> Store {
+    let conn = Connection::open_in_memory().unwrap();
+    for sql in &schema::MIGRATIONS[..4] {
+        conn.execute_batch(sql).unwrap();
     }
-    assert_eq!(project(&s, id).linear_team_key, None, "nothing saved");
+    conn.execute_batch(
+        "PRAGMA user_version = 4;
+         INSERT INTO projects (id, name, color, created_at, linear_enabled, linear_team_key) VALUES
+           (1, 'A', 'teal', 'x', 1, 'LABS'),
+           (2, 'B', 'teal', 'x', 1, NULL),
+           (3, 'C', 'teal', 'x', 0, 'OPS'),
+           (4, 'D', 'teal', 'x', 0, NULL);",
+    )
+    .unwrap();
+    Store::init(conn).unwrap()
 }
 
 #[test]
-fn set_project_linear_team_refuses_non_ascii() {
-    let (s, id) = store_with_project();
+fn migration_5_moves_linear_settings_into_integrations() {
+    let store = store_at_v4_with_linear_projects();
+    let by_name = |n: &str| {
+        store
+            .projects()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.name == n)
+            .unwrap()
+    };
+    let linear = |enabled, team: Option<&str>| Integration {
+        enabled,
+        config: IntegrationConfig::Linear {
+            team_key: team.map(str::to_owned),
+        },
+    };
+    assert_eq!(by_name("A").integrations, vec![linear(true, Some("LABS"))]);
+    assert_eq!(by_name("B").integrations, vec![linear(true, None)]);
+    assert_eq!(by_name("C").integrations, vec![linear(false, Some("OPS"))]);
+    assert!(by_name("D").integrations.is_empty());
+    assert!(store
+        .conn
+        .prepare("SELECT linear_enabled FROM projects")
+        .is_err());
+    assert!(store
+        .conn
+        .prepare("SELECT linear_team_key FROM projects")
+        .is_err());
+}
+
+#[test]
+fn integrations_add_configure_toggle_remove() {
+    let (store, id) = store_with_project();
+    assert_eq!(
+        store
+            .add_integration(id, IntegrationKind::Github)
+            .unwrap()
+            .config,
+        IntegrationConfig::Github {
+            owner: "".into(),
+            repos: vec![]
+        }
+    );
+    assert!(store.add_integration(id, IntegrationKind::Github).is_err());
+    let saved = store
+        .set_integration_config(
+            id,
+            IntegrationConfig::Github {
+                owner: " acme-co ".into(),
+                repos: vec!["acme-co/web".into()],
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        saved,
+        IntegrationConfig::Github {
+            owner: "acme-co".into(),
+            repos: vec!["web".into()]
+        }
+    );
+    store
+        .set_integration_enabled(id, IntegrationKind::Github, false)
+        .unwrap();
+    assert_eq!(
+        project(&store, id).integrations,
+        vec![Integration {
+            enabled: false,
+            config: saved
+        }]
+    );
+    store
+        .remove_integration(id, IntegrationKind::Github)
+        .unwrap();
+    assert!(project(&store, id).integrations.is_empty());
     assert!(matches!(
-        s.set_project_linear_team(id, Some("ÄBC")),
+        store.set_integration_enabled(id, IntegrationKind::Linear, true),
+        Err(Error::IntegrationNotFound(_, IntegrationKind::Linear))
+    ));
+    assert!(matches!(
+        store.add_integration(999, IntegrationKind::Linear),
+        Err(Error::ProjectNotFound(999))
+    ));
+}
+
+#[test]
+fn integrations_keep_insertion_order() {
+    let (s, id) = store_with_project();
+    s.add_integration(id, IntegrationKind::Github).unwrap();
+    s.add_integration(id, IntegrationKind::Linear).unwrap();
+    let kinds: Vec<_> = project(&s, id)
+        .integrations
+        .iter()
+        .map(Integration::kind)
+        .collect();
+    assert_eq!(kinds, [IntegrationKind::Github, IntegrationKind::Linear]);
+}
+
+#[test]
+fn integration_config_is_validated_and_must_exist() {
+    let (s, id) = store_with_project();
+    s.add_integration(id, IntegrationKind::Linear).unwrap();
+    let bad = IntegrationConfig::Linear {
+        team_key: Some("LA-BS".into()),
+    };
+    assert!(matches!(
+        s.set_integration_config(id, bad),
         Err(Error::Invalid(_))
     ));
+    let github = IntegrationConfig::Github {
+        owner: "acme-co".into(),
+        repos: vec![],
+    };
+    assert!(matches!(
+        s.set_integration_config(id, github),
+        Err(Error::IntegrationNotFound(_, IntegrationKind::Github))
+    ));
+    assert!(matches!(
+        s.remove_integration(99, IntegrationKind::Linear),
+        Err(Error::ProjectNotFound(99))
+    ));
 }
 
 #[test]
-fn set_project_linear_on_an_unknown_project_fails() {
-    let (s, _) = store_with_project();
-    assert!(matches!(
-        s.set_project_linear_enabled(99, true),
-        Err(Error::ProjectNotFound(99))
-    ));
-    assert!(matches!(
-        s.set_project_linear_team(99, None),
-        Err(Error::ProjectNotFound(99))
-    ));
+fn an_unreadable_integration_row_names_the_project() {
+    let (s, id) = store_with_project();
+    s.conn
+        .execute(
+            "INSERT INTO project_integrations (project_id, kind, config) VALUES (?1, 'linear', '{')",
+            [id],
+        )
+        .unwrap();
+    match s.projects() {
+        Err(Error::Invalid(m)) => assert!(m.contains("Elevate"), "{m}"),
+        other => panic!("expected Invalid, got {other:?}"),
+    }
 }
 
 #[test]
@@ -1825,4 +1904,99 @@ fn manual_time_rejects_bad_input() {
         .entries(day("2026-10-01"), today, None, now)
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn linear_config_validates_like_the_old_team_key() {
+    let c = IntegrationConfig::Linear {
+        team_key: Some(" labs ".into()),
+    }
+    .validated()
+    .unwrap();
+    assert_eq!(
+        c,
+        IntegrationConfig::Linear {
+            team_key: Some("LABS".into())
+        }
+    );
+    assert_eq!(
+        IntegrationConfig::Linear {
+            team_key: Some("  ".into())
+        }
+        .validated()
+        .unwrap(),
+        IntegrationConfig::Linear { team_key: None }
+    );
+    assert!(IntegrationConfig::Linear {
+        team_key: Some("LA-BS".into())
+    }
+    .validated()
+    .is_err());
+}
+
+#[test]
+fn github_owner_is_required_and_github_shaped() {
+    let ok = |o: &str| {
+        IntegrationConfig::Github {
+            owner: o.into(),
+            repos: vec![],
+        }
+        .validated()
+    };
+    assert_eq!(
+        ok(" acme-co ").unwrap(),
+        IntegrationConfig::Github {
+            owner: "acme-co".into(),
+            repos: vec![]
+        }
+    );
+    for bad in ["", "-acme", "acme-", "ac--me", "acme co", &"a".repeat(40)] {
+        assert!(ok(bad).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn github_repos_accept_owner_prefix() {
+    let c = IntegrationConfig::Github {
+        owner: "acme-co".into(),
+        repos: vec![
+            " web ".into(),
+            "ACME-CO/api".into(),
+            "".into(),
+            "Web".into(),
+        ],
+    }
+    .validated()
+    .unwrap();
+    assert_eq!(
+        c,
+        IntegrationConfig::Github {
+            owner: "acme-co".into(),
+            repos: vec!["web".into(), "api".into()]
+        }
+    );
+    let other = IntegrationConfig::Github {
+        owner: "acme-co".into(),
+        repos: vec!["other/web".into()],
+    };
+    assert!(other.validated().is_err());
+    let bad = IntegrationConfig::Github {
+        owner: "acme-co".into(),
+        repos: vec!["we b".into()],
+    };
+    assert!(bad.validated().is_err());
+}
+
+#[test]
+fn integration_config_json_shape() {
+    let c = IntegrationConfig::Github {
+        owner: "acme-co".into(),
+        repos: vec!["web".into()],
+    };
+    assert_eq!(
+        serde_json::to_string(&c).unwrap(),
+        r#"{"kind":"github","owner":"acme-co","repos":["web"]}"#
+    );
+    let l: IntegrationConfig = serde_json::from_str(r#"{"kind":"linear","teamKey":null}"#).unwrap();
+    assert_eq!(l, IntegrationConfig::Linear { team_key: None });
 }

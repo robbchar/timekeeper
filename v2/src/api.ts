@@ -12,10 +12,8 @@ export interface Project {
   name: string;
   color: string | null;
   archived: boolean;
-  /** Whether the notes editor offers Linear suggestions for this project. */
-  linearEnabled: boolean;
-  /** Limits Linear suggestions to one team, e.g. "LABS"; `null` means any team. */
-  linearTeamKey: string | null;
+  /** At most one per kind, in the order they were added. */
+  integrations: Integration[];
   /** Step copied durations round to, one of `Snapshot.roundingSteps`; `null` copies them exact. */
   roundingMinutes: number | null;
   /** Kept while rounding is off. */
@@ -24,18 +22,45 @@ export interface Project {
 
 export type RoundingMode = "up" | "nearest" | "down";
 
-/** A Linear key that was just checked: its last four characters and whose it is. */
-export interface LinearConnection {
-  hint: string;
-  viewer: string;
+export type IntegrationKind = "linear" | "github";
+
+/** What a kind needs to know about a project; `teamKey: null` means any Linear team. */
+export type IntegrationConfig =
+  { kind: "linear"; teamKey: string | null } | { kind: "github"; owner: string; repos: string[] };
+
+export interface Integration {
+  enabled: boolean;
+  config: IntegrationConfig;
 }
 
-/** Lines for a day's notes from one source; the shell gathers one per source a project uses. */
-export interface Suggestion {
-  source: "linear";
+/** What each integration's credential is called. */
+export const CREDENTIAL_NOUNS: Record<IntegrationKind, string> = {
+  linear: "key",
+  github: "token",
+};
+
+export const INTEGRATION_LABELS: Record<IntegrationKind, string> = {
+  linear: "Linear",
+  github: "GitHub",
+};
+
+/** Whether the notes editor offers Suggest for this project. */
+export const suggestsNotes = (p: Project) => p.integrations.some((i) => i.enabled);
+
+/** A credential that was just checked; the secret itself never reaches the UI. */
+export interface Connected {
+  hint: string;
+  account: string;
+  /** RFC 3339, when the provider says the credential lapses. */
+  expires: string | null;
+  warning: string | null;
+}
+
+/** Lines for a day's notes, merged across sources. */
+export interface Suggested {
   lines: string[];
-  /** Why the lines may be incomplete; shown, never added to the notes. */
-  notice: string | null;
+  /** Why lines may be missing; shown, never added to the notes. */
+  notices: { source: IntegrationKind; message: string }[];
 }
 
 export interface Entry {
@@ -139,11 +164,17 @@ export const api = {
     call<void>("set_project_color", { projectId, color }),
   setProjectArchived: (projectId: number, archived: boolean) =>
     call<void>("set_project_archived", { projectId, archived }),
-  setProjectLinearEnabled: (projectId: number, enabled: boolean) =>
-    call<void>("set_project_linear_enabled", { projectId, enabled }),
-  /** Normalized by the backend: trimmed, uppercased, blank → `null`; refused unless letters and digits. */
-  setProjectLinearTeam: (projectId: number, teamKey: string | null) =>
-    call<void>("set_project_linear_team", { projectId, teamKey }),
+  /** Adds `kind` enabled and unconfigured; refused if the project already has it. */
+  addIntegration: (projectId: number, kind: IntegrationKind) =>
+    call<Integration>("add_integration", { projectId, kind }),
+  setIntegrationEnabled: (projectId: number, kind: IntegrationKind, enabled: boolean) =>
+    call<void>("set_integration_enabled", { projectId, kind, enabled }),
+  /** Resolves to the config as stored: trimmed and normalized, or refused. */
+  setIntegrationConfig: (projectId: number, config: IntegrationConfig) =>
+    call<IntegrationConfig>("set_integration_config", { projectId, config }),
+  /** Deletes the credential, then the integration. */
+  removeIntegration: (projectId: number, kind: IntegrationKind) =>
+    call<void>("remove_integration", { projectId, kind }),
   /** `minutes: null` turns rounding off; refused unless a step in `Snapshot.roundingSteps`. */
   setProjectRounding: (projectId: number, minutes: number | null, mode: RoundingMode) =>
     call<void>("set_project_rounding", { projectId, minutes, mode }),
@@ -155,16 +186,17 @@ export const api = {
   /** Whether the app starts hidden in the tray at login; `null` where that isn't supported. */
   startAtLogin: () => call<boolean | null>("start_at_login"),
   setStartAtLogin: (enabled: boolean) => call<void>("set_start_at_login", { enabled }),
-  /** The saved Linear key's last four characters, or `null`; the key itself never reaches the UI. */
-  linearKeyStatus: () => call<{ hint: string } | null>("linear_key_status"),
-  /** Checks the key with Linear and stores it only if Linear accepts it. */
-  saveLinearKey: (key: string) => call<LinearConnection>("save_linear_key", { key }),
-  /** Resolves to the name of the Linear user the saved key belongs to. */
-  testLinearConnection: () => call<string>("test_linear_connection"),
-  removeLinearKey: () => call<void>("remove_linear_key"),
-  /** What was done on local `day` for the project, per source; nothing leaves Linear but reads. */
+  /** The saved credential's last four characters, or `null`; the secret never reaches the UI. */
+  integrationCredentialStatus: (projectId: number, kind: IntegrationKind) =>
+    call<{ hint: string } | null>("integration_credential_status", { projectId, kind }),
+  /** Checks the secret with the provider and stores it only if accepted. */
+  saveIntegrationCredential: (projectId: number, kind: IntegrationKind, secret: string) =>
+    call<Connected>("save_integration_credential", { projectId, kind, secret }),
+  testIntegration: (projectId: number, kind: IntegrationKind) =>
+    call<Connected>("test_integration", { projectId, kind }),
+  /** What was done on local `day`, from every enabled integration; reads only. */
   suggestNotes: (projectId: number, day: string) =>
-    call<Suggestion[]>("suggest_notes", { projectId, day }),
+    call<Suggested>("suggest_notes", { projectId, day }),
 
   copy: (text: string) => (inTauri ? writeText(text) : navigator.clipboard.writeText(text)),
 
