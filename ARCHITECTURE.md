@@ -28,7 +28,8 @@ src/components/       React UI
   poisoned `Store` lock is recovered, the ticker survives a failed tick, and panics are appended
   to `<app data dir>/panic.log`. This is safe because every `Store` write is a single statement or
   a single transaction. Startup is the exception: if setup fails (the store can't be opened,
-  migrated or backed up first), a message box shows the error and the folders, and the app exits.
+  migrated or backed up first), a message box (a GTK dialog on Linux) shows the error and the
+  folders, and the app exits.
 - **`src-tauri/src/linear.rs`** and **`src-tauri/src/github.rs`** are the only code that makes
   network calls (see [Integrations](#integrations)), and **`src-tauri/src/keychain.rs`** keeps each
   project's integration credentials in the OS credential store (Windows Credential Manager, or the
@@ -186,8 +187,10 @@ its own read-only connection: one consistent snapshot, WAL included, so it's saf
 runs and doesn't hold the store lock. It writes to `<name>.partial` and renames on success, so a
 failed write never leaves a file that looks like a backup. The shell picks the path,
 `<Documents>/TimeKeeper backups/timekeeper-<local date>_<time with ms>.db`, outside the app data dir
-so the uninstaller's "delete app data" option leaves backups alone. An existing file is never
-overwritten. Debug builds use `<data dir>/backups` instead, so dev and smoke runs never write to the
+so the uninstaller's "delete app data" option leaves backups alone. `<Documents>` is the OS's
+Documents folder; on Linux with none configured (no `XDG_DOCUMENTS_DIR`) it's `~/Documents`, the XDG
+default. `timekeeper_core::documents_dir` is that rule, shared with the hand-off. An existing file
+is never overwritten. Debug builds use `<data dir>/backups` instead, so dev and smoke runs never write to the
 real one.
 
 Two kinds of backup are automatic, in the same folder:
@@ -249,7 +252,9 @@ Rules the tool holds to:
   tool prunes only its own, keeping the newest 30.
 - **It never migrates.** It refuses a Windows copy whose schema is newer than the
   `timekeeper-core` it was built with, with a notice to update TimeKeeper on Linux. The Linux app would only
-  fail to start. Keep both OSes on the same version.
+  fail to start. Keep both OSes on the same minor version: the schema only changes in a minor
+  release, and a mismatch is refused either way (a newer Windows copy here, a newer Linux copy by
+  the Windows app at startup), never migrated or overwritten.
 - **A running timer isn't touched.** It follows `recover_stale`: back within two minutes, it keeps
   running and the reboot counts; slower, it stops at the last heartbeat.
 - **Per-machine settings cross over.** `start_at_login` is one: a missing autostart file on Linux
@@ -485,6 +490,27 @@ script sets `WEBVIEW2_USER_DATA_FOLDER` for that. Single instance is keyed by th
 data dir, so an overridden run still hands off to any other running debug build. It never hands off
 to an installed release build.
 
+## Linux packaging
+
+On Linux, TimeKeeper installs as an Arch package built locally from `packaging/arch/PKGBUILD` with
+`makepkg -si`. There's no Tauri bundle target for Linux (`bundle.targets` is `nsis`): the PKGBUILD
+builds the binary with `tauri build --no-bundle`, builds `timekeeper-handoff`, and installs:
+
+| What                               | Where                                                             |
+| ---------------------------------- | ----------------------------------------------------------------- |
+| `timekeeper`, `timekeeper-handoff` | `/usr/bin/`                                                       |
+| Launcher entry                     | `/usr/share/applications/timekeeper.desktop`                      |
+| Icons                              | `/usr/share/icons/hicolor/{32x32,128x128,256x256,scalable}/apps/` |
+| Hand-off units, off until enabled  | `/usr/lib/systemd/user/`                                          |
+| `handoff.env.example`              | `/usr/share/doc/timekeeper/`                                      |
+
+- The version is read from `Cargo.toml` when makepkg reads the PKGBUILD, so it can't drift. A
+  `pkgver()` function would rewrite the tracked PKGBUILD on every bump.
+- The binary stays `timekeeper`: the hand-off's process check and its units depend on the names.
+- The `arch-package` CI job runs the same `makepkg` in an Arch container, installs the result and
+  checks its files and libraries, that nothing lands in `/etc` and that the hand-off isn't enabled.
+  It uploads nothing (see [Security](#security)).
+
 ## Security
 
 TimeKeeper reads a client's Linear and GitHub on the user's behalf, so it holds credentials that
@@ -528,7 +554,8 @@ reach into another organization. This section is written to be shared with that 
   only, per `deny.toml`) and `npm audit` on every change and weekly.
 - v2's workflows pin their actions to commits. Every workflow in the repository runs with a
   read-only token and no secrets. CI builds nothing that gets installed: the app is built and
-  installed locally by its one user.
+  installed locally by its one user. The `arch-package` job builds the Arch package only to check
+  it, and uploads nothing.
 - The repository has Dependabot alerts, secret scanning and push protection on: GitHub flags
   known-vulnerable dependencies, scans the code and its history for committed credentials, and
   blocks any push that contains one.

@@ -101,7 +101,8 @@ unhandled rejections, via window listeners in `App`. Render errors are caught by
 
 CI (`.github/workflows/v2.yml`) runs all of the above on every PR, plus shell-crate
 clippy, core tests and shell tests on Windows, where the registry and Credential Manager tests run
-for real. Clippy warnings fail the build. Clippy needs `dist/` to exist, so run `npm run build` first.
+for real. `arch-package` builds the Arch package (`packaging/arch/`) in an Arch container, installs
+it and checks its contents; it uploads nothing. Clippy warnings fail the build. Clippy needs `dist/` to exist, so run `npm run build` first.
 Cargo runs with `--locked`, so a version bump without `cargo update` fails CI.
 The Rust version is pinned in `rust-toolchain.toml`; bump it deliberately.
 
