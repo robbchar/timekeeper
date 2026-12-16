@@ -1,0 +1,41 @@
+# Builds TimeKeeper from the checkout this file sits in: cd packaging/arch && makepkg -si
+# The package never turns on the Linux ↔ Windows hand-off; the README says how.
+
+_root=$(realpath "$startdir/../..")
+
+pkgname=timekeeper
+# Read from Cargo.toml, not pkgver(), which would rewrite this tracked file on every bump.
+pkgver=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$_root/Cargo.toml")
+pkgrel=1
+pkgdesc='Time tracker with a tray icon'
+arch=('x86_64')
+license=('LicenseRef-AllRightsReserved')
+depends=('webkit2gtk-4.1' 'gtk3' 'openssl' 'libayatana-appindicator' 'libnotify')
+makedepends=('nodejs' 'npm' 'rustup')
+options=('!lto' '!debug')
+install=timekeeper.install
+
+build() {
+  cd "$_root"
+  export CARGO_TARGET_DIR="$srcdir/target"
+  # The toolchain pinned in rust-toolchain.toml.
+  rustup toolchain install
+  npm ci
+  npm run tauri -- build --no-bundle -- --locked
+  cargo build --release --locked -p timekeeper-handoff
+}
+
+package() {
+  local icons="$_root/src-tauri/icons"
+  local hicolor="$pkgdir/usr/share/icons/hicolor"
+  install -Dm755 "$srcdir/target/release/timekeeper" "$pkgdir/usr/bin/timekeeper"
+  install -Dm755 "$srcdir/target/release/timekeeper-handoff" "$pkgdir/usr/bin/timekeeper-handoff"
+  install -Dm644 "$startdir/timekeeper.desktop" "$pkgdir/usr/share/applications/timekeeper.desktop"
+  install -Dm644 "$icons/32x32.png" "$hicolor/32x32/apps/timekeeper.png"
+  install -Dm644 "$icons/128x128.png" "$hicolor/128x128/apps/timekeeper.png"
+  install -Dm644 "$icons/128x128@2x.png" "$hicolor/256x256/apps/timekeeper.png"
+  install -Dm644 "$icons/icon.svg" "$hicolor/scalable/apps/timekeeper.svg"
+  install -Dm644 -t "$pkgdir/usr/lib/systemd/user" "$_root"/handoff/systemd/*.service
+  install -Dm644 "$_root/handoff/handoff.env.example" \
+    "$pkgdir/usr/share/doc/timekeeper/handoff.env.example"
+}

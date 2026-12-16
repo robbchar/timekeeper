@@ -114,3 +114,56 @@ jobs:
       # Writes HKCU scratch keys and Credential Manager entries, which the runner allows.
       - name: Shell tests
         run: cargo test --locked -p timekeeper
+
+  # Builds the Arch package the way `makepkg -si` does, installs it in a clean container and checks
+  # what it ships. Uploads nothing: nothing CI builds gets installed.
+  arch-package:
+    runs-on: ubuntu-latest
+    # archlinux:base-devel as of 2026-12-16. Dependabot doesn't track container images: bump by hand.
+    container: archlinux:base-devel@sha256:77c25013573c376b92eb96021aa0e2920d7430c0cb81c44dcfe98838d4b05b4a
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # makepkg refuses to run as root; the build user may run only pacman as root.
+      - name: Prepare the container
+        run: |
+          pacman -Syu --noconfirm --needed namcap
+          useradd --create-home builder
+          echo 'builder ALL=(root) NOPASSWD: /usr/bin/pacman' > /etc/sudoers.d/builder
+          chown -R builder "$GITHUB_WORKSPACE"
+
+      - name: makepkg
+        run: su - builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && makepkg --syncdeps --noconfirm"
+
+      - name: Install the package
+        run: pacman -U --noconfirm packaging/arch/*.pkg.tar.zst
+
+      - name: Check the installed package
+        run: |
+          set -euo pipefail
+          files=$(pacman -Qlq timekeeper)
+          for f in /usr/bin/timekeeper /usr/bin/timekeeper-handoff \
+            /usr/lib/systemd/user/timekeeper-handoff.service \
+            /usr/lib/systemd/user/timekeeper-handoff-notify.service \
+            /usr/share/applications/timekeeper.desktop; do
+            grep -qx "$f" <<<"$files" || { echo "missing: $f"; exit 1; }
+          done
+          if grep '^/etc/' <<<"$files"; then echo "installs under /etc"; exit 1; fi
+          if find /etc/systemd /usr/lib/systemd /home -path '*.wants/timekeeper-handoff*' | grep .; then
+            echo "a hand-off unit is enabled"; exit 1
+          fi
+          if ldd /usr/bin/timekeeper /usr/bin/timekeeper-handoff | grep 'not found'; then exit 1; fi
+          code=0; out=$(timekeeper-handoff 2>&1) || code=$?
+          if [ "$code" -ne 2 ] || ! grep -q '^usage: timekeeper-handoff' <<<"$out"; then
+            echo "timekeeper-handoff with no arguments: exit $code: $out"; exit 1
+          fi
+
+      # For information only.
+      - name: namcap
+        run: namcap packaging/arch/*.pkg.tar.zst || true
