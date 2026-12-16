@@ -1243,7 +1243,27 @@ fn show_error(title: &str, message: &str) {
     };
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn show_error(title: &str, message: &str) {
+    use gtk::prelude::*;
+    eprintln!("{title}: {message}");
+    // Tauri initializes GTK on the main thread, where setup runs; anywhere else, stderr has to do.
+    if !gtk::is_initialized_main_thread() {
+        return;
+    }
+    let dialog = gtk::MessageDialog::new(
+        None::<&gtk::Window>,
+        gtk::DialogFlags::MODAL,
+        gtk::MessageType::Error,
+        gtk::ButtonsType::Ok,
+        message,
+    );
+    dialog.set_title(title);
+    dialog.run();
+    dialog.close();
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn show_error(title: &str, message: &str) {
     eprintln!("{title}: {message}");
 }
@@ -1313,6 +1333,13 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn show_error_without_gtk_only_prints() {
+        // Tests never initialize GTK, like a launch with no display: this must return, not panic or block.
+        show_error("TimeKeeper couldn't start", "test");
+    }
 
     #[test]
     fn lock_recovering_survives_a_poisoned_lock() {

@@ -4359,6 +4359,7 @@ version = "2.1.0"
 dependencies = [
  "chrono",
  "futures-util",
+ "gtk",
  "keyring",
  "keyring-core",
  "reqwest",
