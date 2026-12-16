@@ -39,9 +39,21 @@ Out of scope:
   the credential store, or a crafted TimeKeeper or v1 database. That user can already read
   everything the app can.
 - An unprotected Linux keyring. That's a known limit; see the design notes below.
-- Advisories ignored in [`deny.toml`](deny.toml), each with a reason and an expiry, unless
-  you can show the app reaches them.
+- Advisories ignored in [`deny.toml`](deny.toml), each with a reason and an expiry, or listed
+  under [Known advisories](#known-advisories), unless you can show the app reaches them.
 - Tokens created with broader scopes than the recommended ones.
+
+## Known advisories
+
+Dependabot alerts I've looked at and left open on purpose. `cargo deny` doesn't fail on them, so
+they need no `deny.toml` entry.
+
+- **glib 0.18.5**, [GHSA-wrw7-89jp-8q8g](https://github.com/advisories/GHSA-wrw7-89jp-8q8g)
+  (Dependabot alert #252, medium): `VariantStrIter` is unsound and can crash on a null pointer.
+  It comes in through Tauri's GTK3 stack (gtk-rs 0.18, webkit2gtk 2.0), so it's in the Linux
+  build only, and the app's own code never calls glib. The fix is glib 0.20, which can't land
+  until Tauri moves off the GTK3 bindings. `cargo deny` fails unsound advisories only for direct
+  dependencies. Recheck on each Tauri upgrade.
 
 ## How it's built
 
