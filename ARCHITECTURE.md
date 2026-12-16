@@ -531,7 +531,8 @@ reach into another organization. This section is written to be shared with that 
   installed locally by its one user.
 - The repository has Dependabot alerts, secret scanning and push protection on: GitHub flags
   known-vulnerable dependencies, scans the code and its history for committed credentials, and
-  blocks any push that contains one.
+  blocks any push that contains one. v1 is unsupported, so repository rules dismiss every alert on
+  `v1/package-lock.json` as it's raised.
 
 **Limits**
 
