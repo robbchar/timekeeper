@@ -85,16 +85,17 @@ and open <http://localhost:1420>.
 
 ## Install, upgrade, uninstall (Arch / Omarchy)
 
-There's no download: you build the package from this repo. `makepkg -s` installs what the build
-needs (Node, rustup, the WebKit libraries) through pacman.
+There's no download: you build the package from this repo. `-s` installs what the build needs
+(Node, rustup, the WebKit libraries) through pacman, `-i` installs the package, and `-f` rebuilds
+even when this version was built before. Without `-f`, makepkg reinstalls the old build.
 
 ```bash
 git clone https://github.com/robbchar/timekeeper.git
 cd timekeeper/packaging/arch
-makepkg -si
+makepkg -sif
 ```
 
-- **Upgrade**: `git pull`, then `makepkg -si` again in `packaging/arch`. On a dual boot, keep both
+- **Upgrade**: `git pull`, then `makepkg -sif` again in `packaging/arch`. On a dual boot, keep both
   systems on the same minor version; see the [hand-off](#dual-boot-linux--windows-hand-off).
 - **Uninstall**: `sudo pacman -R timekeeper`. Your data in
   `~/.local/share/dev.cathedraltree.timekeeper/` and your backups stay.

@@ -115,7 +115,7 @@ jobs:
       - name: Shell tests
         run: cargo test --locked -p timekeeper
 
-  # Builds the Arch package the way `makepkg -si` does, installs it in a clean container and checks
+  # Builds the Arch package the way `makepkg -sif` does, installs it in a clean container and checks
   # what it ships. Uploads nothing: nothing CI builds gets installed.
   arch-package:
     runs-on: ubuntu-latest
@@ -131,15 +131,18 @@ jobs:
           persist-credentials: false
 
       # makepkg refuses to run as root; the build user may run only pacman as root.
+      # The keyring goes first: an older pinned image may not know the newest packagers' keys.
       - name: Prepare the container
         run: |
-          pacman -Syu --noconfirm --needed namcap
+          pacman -Sy --noconfirm --needed archlinux-keyring
+          pacman -Su --noconfirm --needed namcap
           useradd --create-home builder
           echo 'builder ALL=(root) NOPASSWD: /usr/bin/pacman' > /etc/sudoers.d/builder
           chown -R builder "$GITHUB_WORKSPACE"
 
+      # --rmdeps removes the build tools afterwards, so the checks below see only what the package pulls in.
       - name: makepkg
-        run: su - builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && makepkg --syncdeps --noconfirm"
+        run: su - builder -c "cd '$GITHUB_WORKSPACE/packaging/arch' && makepkg --syncdeps --rmdeps --noconfirm"
 
       - name: Install the package
         run: pacman -U --noconfirm packaging/arch/*.pkg.tar.zst
@@ -159,6 +162,9 @@ jobs:
             echo "a hand-off unit is enabled"; exit 1
           fi
           if ldd /usr/bin/timekeeper /usr/bin/timekeeper-handoff | grep 'not found'; then exit 1; fi
+          # Loaded at run time, so ldd can't see them: the tray library and the hand-off's notices.
+          ldconfig -p | grep -q 'libayatana-appindicator3\.so\.1' || { echo "no tray library"; exit 1; }
+          command -v notify-send >/dev/null || { echo "no notify-send"; exit 1; }
           code=0; out=$(timekeeper-handoff 2>&1) || code=$?
           if [ "$code" -ne 2 ] || ! grep -q '^usage: timekeeper-handoff' <<<"$out"; then
             echo "timekeeper-handoff with no arguments: exit $code: $out"; exit 1

@@ -493,8 +493,10 @@ to an installed release build.
 ## Linux packaging
 
 On Linux, TimeKeeper installs as an Arch package built locally from `packaging/arch/PKGBUILD` with
-`makepkg -si`. There's no Tauri bundle target for Linux (`bundle.targets` is `nsis`): the PKGBUILD
-builds the binary with `tauri build --no-bundle`, builds `timekeeper-handoff`, and installs:
+`makepkg -sif`. There's no Tauri bundle target for Linux (`bundle.targets` is `nsis`): Tauri's
+`.deb`, `.rpm` and AppImage don't fit Arch, and an AppImage couldn't ship the hand-off's systemd
+units, so makepkg is the native route. The PKGBUILD builds the binary with
+`tauri build --no-bundle`, builds `timekeeper-handoff`, and installs:
 
 | What                               | Where                                                             |
 | ---------------------------------- | ----------------------------------------------------------------- |

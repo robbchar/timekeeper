@@ -5,8 +5,20 @@ import tseslint from "typescript-eslint";
 
 export default tseslint.config(
   // Local tool folders hold other checkouts (.claude/worktrees); ESLint does not read .gitignore.
+  // makepkg leaves a Cargo target and the staged package under packaging/arch.
   {
-    ignores: ["dist", "src-tauri", "core", "target", "v1", ".claude", ".ignored", ".superpowers"],
+    ignores: [
+      "dist",
+      "src-tauri",
+      "core",
+      "target",
+      "v1",
+      ".claude",
+      ".ignored",
+      ".superpowers",
+      "packaging/arch/src",
+      "packaging/arch/pkg",
+    ],
   },
   {
     extends: [

@@ -1,4 +1,4 @@
-# Builds TimeKeeper from the checkout this file sits in: cd packaging/arch && makepkg -si
+# Builds TimeKeeper from the checkout this file sits in: cd packaging/arch && makepkg -sif
 # The package never turns on the Linux ↔ Windows hand-off; the README says how.
 
 _root=$(realpath "$startdir/../..")
