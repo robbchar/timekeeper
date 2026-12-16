@@ -13,10 +13,12 @@ advisory, and credit you in it if you want.
 
 ## Supported versions
 
-| Version                                        | Supported                         |
-| ---------------------------------------------- | --------------------------------- |
-| 2.x (Tauri, repository root), current `main`   | Yes                               |
-| v1 (Electron, `v1/`, frozen at tag `v1-final`) | Serious issues only; it's retired |
+| Version                                        | Supported        |
+| ---------------------------------------------- | ---------------- |
+| 2.x (Tauri, repository root), current `main`   | Yes              |
+| v1 (Electron, `v1/`, frozen at tag `v1-final`) | No; it's retired |
+
+v1 gets no fixes, critical or otherwise, and its Dependabot alerts are dismissed automatically.
 
 There are no published builds. The app is built from source and installed locally, so a fix
 ships as a commit to `main`.
