@@ -1,0 +1,13 @@
+[package]
+name = "timekeeper-handoff"
+edition = "2021"
+version.workspace = true
+
+[dependencies]
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+dirs = "7.0.0"
+thiserror = "2.0.21"
+timekeeper-core = { path = "../core" }
+
+[dev-dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }

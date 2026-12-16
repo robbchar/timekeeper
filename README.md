@@ -84,7 +84,8 @@ and open <http://localhost:1420>.
 ## Your data
 
 - TimeKeeper keeps its database at `%APPDATA%\dev.cathedraltree.timekeeper\timekeeper.db`
-  (Linux: `~/.local/share/dev.cathedraltree.timekeeper/`).
+  (Linux: `~/.local/share/dev.cathedraltree.timekeeper/`). On a dual-boot PC the
+  [hand-off](#dual-boot-linux--windows-hand-off) keeps the two in step.
 - **Settings → Back up now** writes a copy of the database to
   `Documents\TimeKeeper backups\timekeeper-<date>_<time>.db`. It's safe while the timer runs.
 - Backups are also automatic, in the same folder:
@@ -112,6 +113,93 @@ and open <http://localhost:1420>.
   per project and integration, not in `timekeeper.db` or backups. **Remove** in Settings deletes
   the token. The app talks to `api.linear.app` and `api.github.com` only when you save or test a
   token or press **Suggest**, and to nothing else. It only reads from them.
+
+## Dual boot: Linux ↔ Windows hand-off
+
+For one PC that boots both. Linux holds the live data. `timekeeper-handoff` copies it to the Windows
+folder at shutdown and brings Windows' changes back at login, so each OS shows the same hours,
+including a timer left running. Design: [ARCHITECTURE.md](ARCHITECTURE.md#linux--windows-hand-off).
+
+**Windows, once.** Run these in an admin terminal, and keep device encryption (BitLocker) off.
+Omarchy's dual-boot guide already needs that.
+
+Fast Startup and hibernation off. Turning hibernation off turns Fast Startup off too:
+
+```bash
+powercfg /h off
+```
+
+Hardware clock in UTC, so neither OS shifts the other's time:
+
+```bash
+reg add "HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control\TimeZoneInformation" /v RealTimeIsUniversal /d 1 /t REG_DWORD /f
+```
+
+Windows Update can turn Fast Startup back on. The symptom is a "Couldn't reach" or "Couldn't read"
+notice at login.
+
+**Linux, once.**
+
+- Mount the Windows partition at boot, owned by you. Find its UUID with `lsblk -f` and your ids with
+  `id -u` and `id -g`, then add this to `/etc/fstab`:
+
+  ```
+  UUID=<windows-partition-uuid>  /mnt/windows  ntfs3  uid=1000,gid=1000,windows_names,nofail,x-systemd.before=user@1000.service  0  0
+  ```
+
+  `nofail` alone lets shutdown unmount the partition before push runs.
+  `x-systemd.before=user@<your uid>.service` keeps it mounted until your session has stopped. Use
+  your own uid (from `id -u`) in both places.
+
+- No Linux hibernation, including suspend-then-hibernate. A hibernated Linux keeps the partition
+  mounted, and booting Windows meanwhile skips both hand-offs and risks the NTFS disk. Plain suspend
+  is fine.
+- Run the same TimeKeeper version on both. A newer Windows copy is refused, never migrated.
+- Enter integration tokens (Linear key, GitHub token) once on each OS. They live in that OS's
+  keychain.
+- Start TimeKeeper at login with its own start-at-login setting. Don't add a Hyprland `exec-once` line or
+  another autostart: it could start TimeKeeper before the pull has finished.
+- The tool tells whether TimeKeeper is running by who has the database open, whatever the binary is called.
+  It also looks for a process named `timekeeper` as a backstop. A package that renames the binary
+  can update `V2_PROCESS` in `handoff/src/host.rs`.
+- Notices use `notify-send`.
+
+**Install** (until the Arch package in issue #82 ships it). From this folder:
+
+```bash
+cargo build --release -p timekeeper-handoff
+sudo install -Dm755 target/release/timekeeper-handoff /usr/local/bin/timekeeper-handoff
+install -Dm644 handoff/systemd/*.service -t ~/.config/systemd/user/
+install -Dm600 handoff/handoff.env.example ~/.config/timekeeper/handoff.env   # then edit it
+systemctl --user daemon-reload
+systemctl --user enable timekeeper-handoff.service timekeeper-handoff-notify.service
+```
+
+Edit `handoff.env` to set your mount point and Windows user name. The first login after that pulls
+the Windows data.
+
+After the first reboot, check that push ran. This should show "Pushed the Linux copy to Windows.":
+
+```bash
+journalctl --user -u timekeeper-handoff -b -1
+```
+
+**Day to day.** Nothing to do. Quit TimeKeeper and shut down Linux: it pushes. Log in: it pulls. If
+something needs you, the notice is shown at each login until a pull or `keep` clears it.
+
+- `timekeeper-handoff status` shows the record, both copies, what a pull would do and any notice.
+  It changes nothing.
+- **Both sides changed** (you used Windows, and Linux too without a push in between): nothing was
+  copied. Pick the winner with `timekeeper-handoff keep linux` or `timekeeper-handoff keep windows`.
+  The other copy is backed up to `Documents/TimeKeeper backups` first. Quit TimeKeeper before running it.
+- **Corrupt Windows copy:** `keep` refuses, because it can't back it up. Move `timekeeper.db` (and
+  any `-wal` or `-shm`) out of the Windows folder by hand, then run `timekeeper-handoff keep linux`.
+- **A timer running across a switch:** back within 2 minutes, it keeps running and the reboot
+  counts. Slower, it stops at the last heartbeat.
+- **Start at login:** if it's off on Linux, that setting crosses over, and a later Windows upgrade
+  won't restore Windows' login entry. Turn it back on in Windows Settings after an upgrade, or keep
+  it on in Linux.
+- Logs: `journalctl --user -u timekeeper-handoff`.
 
 ## Behaviour worth knowing
 

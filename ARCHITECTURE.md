@@ -199,6 +199,78 @@ Two kinds of backup are automatic, in the same folder:
   fail every retry that day). Nothing else in the folder is ever deleted. A failure is appended to `panic.log` and retried an hour later.
 - **Before a migration:** see [Migrations](#migrations). These are never pruned.
 
+## Linux ↔ Windows hand-off
+
+For a dual-boot PC. `timekeeper-handoff` (`handoff/`) runs only on Linux and keeps both OSes on the
+same data. The two never run at once, so there is nothing to merge: one copy is live, the other is a
+copy. The app itself is unchanged and doesn't know the tool exists.
+
+- **Linux owns the data.** The live database is the usual Linux one. The Windows folder
+  (`TK_HANDOFF_WINDOWS_DIR`, set in `~/.config/timekeeper/handoff.env`) holds a copy that the Windows app
+  runs against as if nothing were different.
+- **Push at shutdown, pull at login.** Push writes a snapshot of the Linux database into the Windows
+  folder. Pull runs before the app starts and brings the Windows copy over if Windows was used.
+- **Fingerprints are content.** The tool hashes every table's rows in a fixed order, so WAL
+  checkpoints, file bytes and clocks never decide anything. The record is the fingerprint of the
+  last copy both sides agreed on, in `~/.local/state/timekeeper-handoff/record`.
+- **The decision is a pure function** in `core/src/handoff.rs` (`decide_pull`, `may_push`). The
+  binary does the file work.
+
+| Windows vs record     | Linux vs record | Pull does                                                                |
+| --------------------- | --------------- | ------------------------------------------------------------------------ |
+| same                  | same            | nothing                                                                  |
+| changed               | same            | back up the Linux copy, take the Windows copy                            |
+| same                  | changed         | nothing; notice that Windows is stale; the next push fixes it            |
+| changed               | changed         | nothing; notice; resolve with `keep`                                     |
+| missing or unreadable | any             | nothing; notice. An unmounted folder is never "Windows deleted the data" |
+
+First run, with no record:
+
+- Windows copy only: take it.
+- Linux copy only: nothing to pull; the next push writes it.
+- Both: a conflict, unless the Linux copy has no projects (the app was launched once before setup). Then
+  back up the Linux copy and take the Windows one.
+
+Rules the tool holds to:
+
+- **Push never overwrites a changed Windows copy.** If Windows differs from the record when push
+  runs, push writes nothing, and the next login reports a conflict.
+- **Push waits for the app to exit** (up to 10 s), so the snapshot has its last writes. On timeout it
+  pushes anyway and says the push may be short. Pull and `keep` refuse while the app runs, and check
+  again right before they replace the Linux copy. A refused pull leaves a notice.
+- **Running means holding the file.** The tool counts the app as running if a process named `timekeeper`
+  exists, or if any other process has the Linux database or its `-wal` open (read from
+  `/proc/<pid>/fd`). The open-file check works whatever the binary is called.
+- **WAL leftovers.** A pull reads `timekeeper.db-wal` and `-shm` beside the Windows copy. A push
+  removes them, so the Windows app never replays an old WAL onto the new file.
+- **Atomic writes.** Every copy and file goes to a temp name, then a rename.
+- **Backups first.** Before a pull or `keep` replaces a copy, it goes to
+  `<Documents>/TimeKeeper backups/timekeeper-before-handoff-<date>_<time>-<linux|windows>.db`. The
+  tool prunes only its own, keeping the newest 30.
+- **It never migrates.** It refuses a Windows copy whose schema is newer than the
+  `timekeeper-core` it was built with, with a notice to update TimeKeeper on Linux. The Linux app would only
+  fail to start. Keep both OSes on the same version.
+- **A running timer isn't touched.** It follows `recover_stale`: back within two minutes, it keeps
+  running and the reboot counts; slower, it stops at the last heartbeat.
+- **Per-machine settings cross over.** `start_at_login` is one: a missing autostart file on Linux
+  saves `off`, and Windows' upgrade won't restore its login entry from that. Documented, not fixed.
+  Integration settings cross over too, but their tokens live in each OS's keychain.
+
+A failed pull or a conflict writes a notice file in the state folder. `timekeeper-handoff notify`
+shows it with `notify-send` after the desktop is up, and it stays until a later pull or `keep`
+clears it. Everything is also in the journal.
+
+Two systemd user units, in `handoff/systemd/`:
+
+- `timekeeper-handoff.service` runs `pull` before `graphical-session-pre.target`, so it finishes
+  before the graphical session starts and nothing in the session can open the database mid-pull.
+  It runs `push` when the session stops. A failed pull leaves the unit active, so push still runs at
+  shutdown. A pull that hangs is stopped after a minute, so it can't block the desktop.
+- `timekeeper-handoff-notify.service` runs `notify` after the first one and the desktop are up. It
+  retries for about 10 s while the notification service starts.
+
+The app starts at login from its own setting, inside the graphical session, so it starts after the pull.
+
 ## Settings
 
 Settings are rows in the `settings` table. The UI may only read and write the keys in `UI_SETTINGS`

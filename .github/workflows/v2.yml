@@ -72,6 +72,9 @@ jobs:
       - name: Core tests
         run: cargo test --locked -p timekeeper-core
 
+      - name: Hand-off tests
+        run: cargo test --locked -p timekeeper-handoff
+
       - name: Shell tests
         run: cargo test --locked -p timekeeper
 
@@ -104,6 +107,9 @@ jobs:
 
       - name: Core tests
         run: cargo test --locked -p timekeeper-core
+
+      - name: Hand-off tests
+        run: cargo test --locked -p timekeeper-handoff
 
       # Writes HKCU scratch keys and Credential Manager entries, which the runner allows.
       - name: Shell tests

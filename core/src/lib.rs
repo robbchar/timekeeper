@@ -9,6 +9,7 @@
 //! An interval with no `end_at` is the running timer, so the timer survives a
 //! crash by construction. At most one interval is open at a time.
 
+pub mod handoff;
 pub mod idle;
 mod import;
 mod integrations;
@@ -16,6 +17,13 @@ mod schema;
 
 pub use import::{ImportReport, V1Data};
 pub use integrations::*;
+
+pub use schema::{version_of as schema_version_of, CURRENT_VERSION as SCHEMA_VERSION};
+
+/// The v2 database's file name in the data dir.
+pub const DB_FILE: &str = "timekeeper.db";
+/// The local time in backup file names; milliseconds, so a quick second backup gets its own file.
+pub const BACKUP_TIME: &str = "%Y-%m-%d_%H%M%S%.3f";
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
