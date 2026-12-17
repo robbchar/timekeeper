@@ -2000,3 +2000,31 @@ fn integration_config_json_shape() {
     let l: IntegrationConfig = serde_json::from_str(r#"{"kind":"linear","teamKey":null}"#).unwrap();
     assert_eq!(l, IntegrationConfig::Linear { team_key: None });
 }
+
+#[test]
+fn documents_dir_prefers_the_configured_folder() {
+    let configured = PathBuf::from("/home/me/documents");
+    assert_eq!(
+        documents_dir(Some(configured.clone()), Some(PathBuf::from("/home/me"))),
+        Some(configured)
+    );
+}
+
+#[test]
+fn documents_dir_falls_back_to_home_documents_with_a_capital_d() {
+    assert_eq!(
+        documents_dir(None, Some(PathBuf::from("/home/me"))),
+        Some(PathBuf::from("/home/me/Documents"))
+    );
+}
+
+#[test]
+fn documents_dir_needs_a_folder_or_a_home() {
+    assert_eq!(documents_dir(None, None), None);
+}
+
+#[test]
+fn backups_folder_name_never_changes() {
+    // Renaming it would strand every existing backup.
+    assert_eq!(BACKUPS_FOLDER, "TimeKeeper backups");
+}

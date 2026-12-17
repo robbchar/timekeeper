@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=TimeKeeper
+Comment=Track time per project
+Exec=timekeeper
+Icon=timekeeper
+Terminal=false
+Categories=Utility;
