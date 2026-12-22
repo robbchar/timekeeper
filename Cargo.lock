@@ -4355,7 +4355,7 @@ dependencies = [
 
 [[package]]
 name = "timekeeper"
-version = "2.1.1"
+version = "2.2.1"
 dependencies = [
  "chrono",
  "futures-util",
@@ -4371,6 +4371,8 @@ dependencies = [
  "tauri-plugin-single-instance",
  "timekeeper-core",
  "tokio",
+ "wayland-client",
+ "wayland-protocols",
  "windows-registry 0.100.0",
  "windows-result 0.100.0",
  "windows-sys 0.61.2",
@@ -4380,7 +4382,7 @@ dependencies = [
 
 [[package]]
 name = "timekeeper-core"
-version = "2.1.1"
+version = "2.2.1"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -4392,7 +4394,7 @@ dependencies = [
 
 [[package]]
 name = "timekeeper-handoff"
-version = "2.1.1"
+version = "2.2.1"
 dependencies = [
  "chrono",
  "dirs",
