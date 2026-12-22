@@ -196,7 +196,7 @@ fn snapshot(state: State<AppState>) -> Result<Snapshot, String> {
         startup: state.startup.clone(),
         data_dir: state.data_dir.display().to_string(),
         v1_imported_at: store.setting("v1_imported_at").map_err(err)?,
-        idle_supported: idle::SUPPORTED,
+        idle_supported: idle::supported(),
         idle_prompt: lock_recovering(&state.idle_prompt)
             .as_ref()
             .map(|p| p.prompt.clone()),
