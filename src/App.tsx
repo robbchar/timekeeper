@@ -148,6 +148,8 @@ export default function App() {
     </>
   );
 
+  const filteredProject = snap.projects.find((p) => p.id === filter);
+
   // Everything behind the idle prompt is inert until it's answered.
   const prompting = snap.idlePrompt != null;
   const idleDialog = snap.idlePrompt && (
@@ -226,6 +228,14 @@ export default function App() {
           onError={reportError}
         />
 
+        {filteredProject && (
+          <p className="filter-note">
+            <span>Showing {filteredProject.name} only</span>
+            <button className="copy" onClick={() => setFilter(null)}>
+              Show all
+            </button>
+          </p>
+        )}
         <DayList
           entries={liveEntries}
           projects={snap.projects}
