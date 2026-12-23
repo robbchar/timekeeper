@@ -222,4 +222,37 @@ describe("App", () => {
     fireEvent.change(within(timer).getByRole("combobox"), { target: { value: "2" } });
     await waitFor(() => expect(within(timer).getByRole("textbox")).toHaveValue("beta notes"));
   });
+
+  it("says which project the day list is filtered to, and clears it with Show all", async () => {
+    const beta: Entry = { ...entryWithNotes(2, "beta notes"), projectId: 2, projectName: "Beta" };
+    vi.mocked(api.entries).mockImplementation((_from, _to, projectId) =>
+      Promise.resolve(
+        [entryWithNotes(1, "acme notes"), beta].filter(
+          (e) => projectId == null || e.projectId === projectId,
+        ),
+      ),
+    );
+    const { container } = render(<App />);
+    await screen.findByText("TimeKeeper");
+    const listed = () => screen.queryAllByTitle("Edit notes").map((n) => n.textContent);
+    await waitFor(() => expect(listed()).toEqual(["acme notes", "beta notes"]));
+    expect(screen.queryByText(/^Showing/)).not.toBeInTheDocument();
+
+    const filter = within(container.querySelector(".totals") as HTMLElement).getByRole("combobox");
+    fireEvent.change(filter, { target: { value: "2" } });
+    expect(screen.getByText("Showing Beta only")).toBeInTheDocument();
+    await waitFor(() => expect(listed()).toEqual(["beta notes"]));
+
+    fireEvent.click(screen.getByRole("button", { name: "Show all" }));
+    expect(screen.queryByText(/^Showing/)).not.toBeInTheDocument();
+    expect(filter).toHaveDisplayValue("All projects");
+    await waitFor(() => expect(listed()).toEqual(["acme notes", "beta notes"]));
+  });
+
+  it("offers Show all when the filtered project has no entries", async () => {
+    render(<App />);
+    fireEvent.change(await screen.findByDisplayValue("All projects"), { target: { value: "2" } });
+    expect(await screen.findByText("No time recorded in this range yet.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Show all" })).toBeInTheDocument();
+  });
 });
