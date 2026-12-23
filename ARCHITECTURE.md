@@ -100,8 +100,14 @@ there instead, since nobody was asked about that time.
 
 ### Idle time
 
-Windows only for now. Each second the ticker reads the last input time (`src-tauri/src/idle.rs`,
-`GetLastInputInfo`), and `core::idle::idle_action` decides what to do with it:
+Each second the ticker reads how long since the last input (`src-tauri/src/idle.rs`), and
+`core::idle::idle_action` decides what to do with it. Windows asks `GetLastInputInfo`. Wayland has
+no such call, so on Linux a thread on its own Wayland connection (not GTK's) holds an
+`ext-idle-notify-v1` notification with a 5-second timeout: `idled` dates the last input 5 seconds
+back, `resumed` makes it now, and in between input counts as just now. It asks for
+`get_input_idle_notification` (protocol version 2), which counts keyboard and mouse input alone, so
+an idle inhibitor such as a playing video can't hide time away; on version 1 it falls back to
+`get_idle_notification`.
 
 1. While timing, once there has been no input for the threshold (`idle_minutes`, default 20),
    `mark_idle` saves the last input time as `idle_since`. Only the first mark counts. If more
@@ -117,8 +123,10 @@ Windows only for now. Each second the ticker reads the last input time (`src-tau
 The timer keeps running while the prompt waits. If the user goes idle again before answering, the
 shell remembers that start and marks it once the prompt is answered, so the next tick asks about
 the second stretch. `start` and `stop` clear `idle_since`, which drops any open prompt. Quit just
-stops the timer, so idle time is kept. Elsewhere, `idle_for` returns `None`,
-`snapshot.idleSupported` is false and the UI hides the setting.
+stops the timer, so idle time is kept. Where the last input can't be read (an X11 session, a
+compositor without the protocol such as GNOME's, another OS), `idle::supported()` is false,
+`idle_for` returns `None`, `snapshot.idleSupported` is false and the UI hides the setting. On Linux
+that's settled on first use, when the shell connects, and logged once.
 
 ## Times and days
 
