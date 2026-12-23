@@ -224,6 +224,8 @@ something needs you, the notice is shown at each login until a pull or `keep` cl
   press **Start** on one of today's entries. The timer moves over with no gap, and the time adds to
   that project's entry for today. The running entry has **Stop**. Past days and archived projects
   have no Start.
+- The project picker beside **Totals** filters the totals and the day list. While it's on, a line
+  above the days names the project, and **Show all** clears it.
 - Copy buttons on each day's entry: **Time**, **Notes**, **Date**. Formats, and which day the week starts on, are on the Settings page.
   Time can be `02:15:30`, `2:15`, `2.26` or FreshBooks' `2h 15m`; the choice also sets how
   durations are shown.
