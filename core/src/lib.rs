@@ -24,6 +24,13 @@ pub use schema::{version_of as schema_version_of, CURRENT_VERSION as SCHEMA_VERS
 pub const DB_FILE: &str = "timekeeper.db";
 /// The local time in backup file names; milliseconds, so a quick second backup gets its own file.
 pub const BACKUP_TIME: &str = "%Y-%m-%d_%H%M%S%.3f";
+/// The folder under Documents that holds every backup, the app's and the hand-off's.
+pub const BACKUPS_FOLDER: &str = "TimeKeeper backups";
+
+/// The OS's Documents folder, or `<home>/Documents` (the XDG default) when none is configured.
+pub fn documents_dir(configured: Option<PathBuf>, home: Option<PathBuf>) -> Option<PathBuf> {
+    configured.or_else(|| home.map(|h| h.join("Documents")))
+}
 
 use chrono::{DateTime, Datelike, Duration, NaiveDate, SecondsFormat, Utc};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
