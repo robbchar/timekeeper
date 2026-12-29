@@ -1,0 +1,4 @@
+post_install() {
+  echo "TimeKeeper's Linux ↔ Windows hand-off is installed but off."
+  echo "To turn it on, follow \"Dual boot: Linux ↔ Windows hand-off\" in the README."
+}

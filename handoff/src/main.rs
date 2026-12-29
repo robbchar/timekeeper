@@ -5,7 +5,7 @@ mod host;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use timekeeper_core::{BACKUP_TIME, DB_FILE};
+use timekeeper_core::{documents_dir, BACKUPS_FOLDER, BACKUP_TIME, DB_FILE};
 use timekeeper_handoff::{run, Command, Paths, IDENTIFIER};
 
 const USAGE: &str =
@@ -56,7 +56,11 @@ fn resolve_paths(command: Command) -> Result<Paths, String> {
     Ok(Paths {
         linux_dir: folder(dirs::data_dir(), "data")?.join(IDENTIFIER),
         windows_dir,
-        backups_dir: folder(dirs::document_dir(), "documents")?.join("TimeKeeper backups"),
+        backups_dir: folder(
+            documents_dir(dirs::document_dir(), dirs::home_dir()),
+            "documents",
+        )?
+        .join(BACKUPS_FOLDER),
         state_dir: folder(dirs::state_dir(), "state")?.join("timekeeper-handoff"),
     })
 }

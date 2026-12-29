@@ -11,6 +11,7 @@ Tauri 2 + React/TypeScript + SQLite. A tray-first time tracker. It replaced the 
 core/        Pure Rust: schema, v1 import, timer, totals. No GUI dependencies.
 src-tauri/   Tauri shell: tray icon, window, the commands the UI calls.
 src/         React UI. `api.ts` is the only file that talks to the backend.
+packaging/   The Arch Linux package (`arch/PKGBUILD`).
 v1/          The retired Electron app, frozen at tag `v1-final`. Nothing builds or tests it.
 ```
 
@@ -39,7 +40,8 @@ v1 on first launch, their own keychain entries, and backups in that data folder'
 window title and tray say "(dev)".
 
 On Windows, `npm run tauri build` produces the installer, `target/release/bundle/nsis/TimeKeeper_<version>_x64-setup.exe`.
-The installer is Windows-only: `bundle.targets` is `nsis`, so other platforms get no bundle.
+The installer is Windows-only: `bundle.targets` is `nsis`, so other platforms get no bundle. On Arch
+Linux, build the [package](#install-upgrade-uninstall-arch--omarchy) instead.
 
 The app icon's source is `src-tauri/icons/icon.svg`. After editing it, regenerate the sizes with
 `npm run icons`. Keep the clock hands out of the bottom-right corner, where the timing dot covers
@@ -80,6 +82,29 @@ and open <http://localhost:1420>.
   - The old install's folder is read from `HKCU\Software\<publisher>\<productName>`, so a new
     publisher breaks "uninstall before installing" ("Unable to uninstall!"). Choosing "Do not
     uninstall" gets past it once.
+
+## Install, upgrade, uninstall (Arch / Omarchy)
+
+There's no download: you build the package from this repo. `-s` installs what the build needs
+(Node, rustup, the WebKit libraries) through pacman, `-i` installs the package, and `-f` rebuilds
+even when this version was built before. Without `-f`, makepkg reinstalls the old build.
+
+```bash
+git clone https://github.com/robbchar/timekeeper.git
+cd timekeeper/packaging/arch
+makepkg -sif
+```
+
+- **Upgrade**: `git pull`, then `makepkg -sif` again in `packaging/arch`. On a dual boot, keep both
+  systems on the same minor version; see the [hand-off](#dual-boot-linux--windows-hand-off).
+- **Uninstall**: `sudo pacman -R timekeeper`. Your data in
+  `~/.local/share/dev.cathedraltree.timekeeper/` and your backups stay.
+- **What it installs**: `timekeeper` and `timekeeper-handoff` in `/usr/bin`, a launcher entry and
+  icons, and the hand-off's systemd user units, which stay off until you enable them.
+- **Backups** go to your Documents folder (`xdg-user-dir DOCUMENTS`), or `~/Documents` when none is
+  set. For a lowercase folder, run `xdg-user-dirs-update --set DOCUMENTS ~/documents`, and
+  TimeKeeper follows it.
+- If TimeKeeper can't start, a dialog shows the reason and the folders.
 
 ## Your data
 
@@ -154,7 +179,9 @@ notice at login.
 - No Linux hibernation, including suspend-then-hibernate. A hibernated Linux keeps the partition
   mounted, and booting Windows meanwhile skips both hand-offs and risks the NTFS disk. Plain suspend
   is fine.
-- Run the same TimeKeeper version on both. A newer Windows copy is refused, never migrated.
+- Keep both on the same minor version (2.2.0 and 2.2.3 work together): the database's layout only
+  changes in a minor release. A mismatch is refused, never migrated or overwritten: the tool refuses
+  a newer Windows copy, and TimeKeeper on Windows refuses a newer Linux one.
 - Enter integration tokens (Linear key, GitHub token) once on each OS. They live in that OS's
   keychain.
 - Start TimeKeeper at login with its own start-at-login setting. Don't add a Hyprland `exec-once` line or
@@ -164,13 +191,11 @@ notice at login.
   can update `V2_PROCESS` in `handoff/src/host.rs`.
 - Notices use `notify-send`.
 
-**Install** (until the Arch package in issue #82 ships it). From this folder:
+**Install.** The [Arch package](#install-upgrade-uninstall-arch--omarchy) ships the tool and its two
+systemd user units, both off. Then:
 
 ```bash
-cargo build --release -p timekeeper-handoff
-sudo install -Dm755 target/release/timekeeper-handoff /usr/local/bin/timekeeper-handoff
-install -Dm644 handoff/systemd/*.service -t ~/.config/systemd/user/
-install -Dm600 handoff/handoff.env.example ~/.config/timekeeper/handoff.env   # then edit it
+install -Dm600 /usr/share/doc/timekeeper/handoff.env.example ~/.config/timekeeper/handoff.env   # then edit it
 systemctl --user daemon-reload
 systemctl --user enable timekeeper-handoff.service timekeeper-handoff-notify.service
 ```

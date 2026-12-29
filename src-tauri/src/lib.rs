@@ -28,8 +28,8 @@ use timekeeper_core::idle::{
 };
 use timekeeper_core::{
     Entry, ImportReport, Integration, IntegrationConfig, IntegrationKind, ManualTime, Project,
-    Recovered, RoundingMode, Status, Store, Totals, V1Data, WeekStart, BACKUP_TIME, DB_FILE,
-    PALETTE, ROUNDING_STEPS,
+    Recovered, RoundingMode, Status, Store, Totals, V1Data, WeekStart, BACKUPS_FOLDER, BACKUP_TIME,
+    DB_FILE, PALETTE, ROUNDING_STEPS,
 };
 
 /// Settings the UI is allowed to write.
@@ -577,8 +577,14 @@ fn backups_dir(
     if debug {
         data_dir.map(|d| d.join("backups"))
     } else {
-        documents.map(|d| d.join("TimeKeeper backups"))
+        documents.map(|d| d.join(BACKUPS_FOLDER))
     }
+}
+
+/// Documents, or `~/Documents` when Linux has none configured; the hand-off uses the same rule.
+fn documents(app: &AppHandle) -> Result<PathBuf, String> {
+    timekeeper_core::documents_dir(app.path().document_dir().ok(), app.path().home_dir().ok())
+        .ok_or_else(|| "Could not find the Documents folder.".to_string())
 }
 
 /// `TK_DATA_DIR` if set, else the per-user app data dir.
@@ -1156,7 +1162,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let backups = backups_dir(
         data_dir(&handle, overrides.data_dir.as_deref()),
         cfg!(debug_assertions),
-        handle.path().document_dir().map_err(err),
+        documents(&handle),
     );
     let (store, startup, data_dir) = open_store(&handle, &overrides, &v1_db, &backups)?;
     let status = store.status(Utc::now())?;
@@ -1201,11 +1207,7 @@ fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 fn startup_failed(app: &AppHandle, error: &dyn std::error::Error) {
     let data_dir_override = Overrides::from_env().ok().and_then(|o| o.data_dir);
     let data = data_dir(app, data_dir_override.as_deref());
-    let backups = backups_dir(
-        data.clone(),
-        cfg!(debug_assertions),
-        app.path().document_dir().map_err(err),
-    );
+    let backups = backups_dir(data.clone(), cfg!(debug_assertions), documents(app));
     let shown = |p: &Result<PathBuf, String>| match p {
         Ok(p) => p.display().to_string(),
         Err(e) => format!("unknown ({e})"),
@@ -1241,7 +1243,27 @@ fn show_error(title: &str, message: &str) {
     };
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn show_error(title: &str, message: &str) {
+    use gtk::prelude::*;
+    eprintln!("{title}: {message}");
+    // Tauri initializes GTK on the main thread, where setup runs; anywhere else, stderr has to do.
+    if !gtk::is_initialized_main_thread() {
+        return;
+    }
+    let dialog = gtk::MessageDialog::new(
+        None::<&gtk::Window>,
+        gtk::DialogFlags::MODAL,
+        gtk::MessageType::Error,
+        gtk::ButtonsType::Ok,
+        message,
+    );
+    dialog.set_title(title);
+    dialog.run();
+    dialog.close();
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn show_error(title: &str, message: &str) {
     eprintln!("{title}: {message}");
 }
@@ -1311,6 +1333,13 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn show_error_without_gtk_only_prints() {
+        // Tests never initialize GTK, like a launch with no display: this must return, not panic or block.
+        show_error("TimeKeeper couldn't start", "test");
+    }
 
     #[test]
     fn lock_recovering_survives_a_poisoned_lock() {
