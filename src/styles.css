@@ -328,6 +328,14 @@ button:focus-visible {
 
 /* ------------------------------------------------------------------- days */
 
+.filter-note {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0 2px;
+  font-size: 13px;
+  color: var(--muted);
+}
 .days {
   display: flex;
   flex-direction: column;
